@@ -364,12 +364,65 @@ export class NetNoteApp {
         this.kbLog.push({ label, text: '' });
       }
       let n = 0;
+      // every line is also kept in this browser (the last 600), so it can be copied out afterwards
+      const KEY = 'netnote.kblog';
+      let saved: string[] = [];
+      try {
+        saved = JSON.parse(localStorage.getItem(KEY) ?? '[]') as string[];
+      } catch {
+        saved = [];
+      }
+      saved.push(`--- ${new Date().toISOString()} ${navigator.userAgent}`);
+      const save = (): void => {
+        try {
+          localStorage.setItem(KEY, JSON.stringify(saved.slice(-600)));
+        } catch {
+          /* storage full or blocked: the panel still shows it */
+        }
+      };
       this.input.onDebug = (line) => {
-        const t = `${++n} ${(performance.now() / 1000).toFixed(1)}s ${line}`;
+        const t = `${++n} ${(performance.now() / 1000).toFixed(2)}s ${line}`;
         console.log('[kb]', t);
         for (let i = this.kbLog.length - 1; i > 0; i--) this.kbLog[i]!.text = this.kbLog[i - 1]!.text;
         if (this.kbLog[0]) this.kbLog[0].text = t;
+        saved.push(t);
+        save();
       };
+      world.visibilityState.subscribe((v) => {
+        this.input.debugNote(`session ${v}`);
+      });
+      // outside the headset: a button to copy the whole log
+      const btn = document.createElement('button');
+      btn.textContent = '复制键盘日志';
+      btn.dataset.testid = 'kblog-copy';
+      Object.assign(btn.style, {
+        position: 'fixed',
+        right: '12px',
+        bottom: '12px',
+        zIndex: '2147483646',
+        padding: '14px 20px',
+        font: '600 18px system-ui, sans-serif',
+        color: '#021016',
+        background: '#ffd166',
+        border: '0',
+        borderRadius: '10px',
+      });
+      btn.onclick = async () => {
+        const text = saved.slice(-600).join('\n');
+        try {
+          await navigator.clipboard.writeText(text);
+          btn.textContent = `已复制 ${saved.length} 行，粘贴给 Claude 即可`;
+        } catch {
+          // no clipboard: show it selected, ready to copy by hand
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          Object.assign(ta.style, { position: 'fixed', inset: '10%', zIndex: '2147483647', font: '12px monospace' });
+          document.body.appendChild(ta);
+          ta.select();
+          btn.textContent = '请全选并复制上面的文字';
+        }
+      };
+      document.body.appendChild(btn);
     }
     this.pullReadout.sprite.center.set(0.5, 0);
     this.pullReadout.sprite.renderOrder = 6;

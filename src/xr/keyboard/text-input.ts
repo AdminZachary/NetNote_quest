@@ -179,7 +179,9 @@ export class TextInput {
     el.addEventListener('input', (e) => {
       if (el !== this.field) return;
       const ie = e as InputEvent;
-      this.log(`input ${ie.inputType ?? ''} "${(ie.data ?? '').slice(0, 12)}" → "${show(el.value)}"`);
+      this.log(
+        `input ${ie.inputType ?? ''} "${(ie.data ?? '').slice(0, 12)}" → "${show(el.value)}" sel ${el.selectionStart}-${el.selectionEnd} focus ${this.env.document.activeElement === el}`,
+      );
       this.onTyped?.();
       if (this.segment) return this.sync();
       this.seen = el.value;
@@ -204,6 +206,11 @@ export class TextInput {
       this.state.keyboardOpen = true;
       this.emit();
     });
+  }
+
+  /** A note from outside for the keyboard log (?kbdebug). */
+  debugNote(line: string): void {
+    this.log(line);
   }
 
   /** A line for the on-headset keyboard log (?kbdebug). */
@@ -445,6 +452,7 @@ export class TextInput {
   /** Move the cursor (e.g. pinching a spot in the text on the panel). */
   setCaret(i: number): void {
     this.state.caret = Math.max(0, Math.min(this.state.text.length, i));
+    this.log(`cursor put at ${this.state.caret} of ${this.state.text.length}`);
     if (this.segment) this.segment = InsertSegment.at(this.state.text, this.state.caret, this.buffer);
     else this.field.setSelectionRange(this.state.caret, this.state.caret);
     this.emit();
@@ -514,7 +522,11 @@ export class TextInput {
         return;
       }
       this.pendingBack = null;
-      const sel = this.field.selectionStart ?? raw.length;
+      // The keyboard's cursor: where the field's selection says, but a keyboard that writes its whole
+      // buffer at once may leave the selection at the start, so a cursor at 0 means "at the end"
+      // (typing goes on after what was typed).
+      let sel = this.field.selectionStart ?? raw.length;
+      if (sel <= 0 || sel > raw.length) sel = raw.length;
       const clean = raw.split(MARK).join('');
       const marks = raw.slice(0, sel).split(MARK).length - 1;
       const r = this.segment.apply(clean, sel - marks);
