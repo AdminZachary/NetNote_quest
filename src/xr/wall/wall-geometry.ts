@@ -3,10 +3,15 @@
  * people make sense of a pile of documents by laying them out around themselves and sorting them into
  * piles; the arrangement itself becomes the thinking, and an external memory you come back to.
  *
- * Geometry: a half-ring on your LEFT (26°–132°), radius 1.3 m, from ~0.6 m below to ~0.4 m above the
- * eyes. The graph stays in front and the reading shelf on the right, so the three never overlap. Cards
- * hang at half size; point at one and it comes forward to reading size. Cards placed edge to edge
- * form a group.
+ * Geometry: an arc on your LEFT (26°–118°), radius 1.4 m. The graph stays in front and the reading
+ * shelf on the right, so the three never overlap. Cards hang at half size; point at one and it comes
+ * forward to reading size. Cards placed edge to edge form a group.
+ *
+ * Fitted to the body (head-mounted display comfort guidance): the first column is within a comfortable
+ * head turn (≤ 40°), the furthest within a head turn plus a little shoulder turn (≤ 110°), never behind
+ * you; the two rows of cards sit between ≈ +4° and ≈ −17° from eye level (looking slightly down is the
+ * neck's rest position), nothing higher than ≈ +12° or lower than ≈ −24°; 1.4 m is far enough that a
+ * whole half-size card fits in a glance and near enough to read its title.
  *
  * Positions on the wall are (az°, h m): azimuth around you (negative = left) and height from the eyes.
  * Everything here is plain maths so it is unit-tested.
@@ -25,15 +30,15 @@ export interface Pose {
   scale: number;
 }
 
-export const WALL_R = 1.3;
+export const WALL_R = 1.4;
 export const WALL_SCALE = 0.5;
 /** degrees; negative = to your left (same convention as the shelf) */
-export const WALL_AZ: readonly [number, number] = [-132, -26];
+export const WALL_AZ: readonly [number, number] = [-110, -26];
 /** card centre height, metres relative to the eyes */
-export const WALL_H: readonly [number, number] = [-0.6, 0.4];
+export const WALL_H: readonly [number, number] = [-0.42, 0.1];
 /** edge gap that still counts as "placed together" */
 export const GROUP_GAP = 0.07;
-const SLOT_COLS = [-38, -58, -78, -98, -118];
+const SLOT_COLS = [-36, -54, -72, -90, -108];
 const SLOT_ROWS = [0.1, -0.42];
 const D2R = Math.PI / 180;
 

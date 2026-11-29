@@ -1270,6 +1270,25 @@ async function handsDirect(browser) {
   const onlyMenu = await page.evaluate(() => window.netnote.app.pokeable.map((o) => o.name).sort());
   check('only the menu bar answers a fingertip; other panels take the ray', onlyMenu.join() === 'dock,tools', onlyMenu.join());
   check('with hands, the menu sits within reach of a fingertip', pressed.dist < 0.56, `${pressed.dist.toFixed(2)} m`);
+  // body-fitted spots in the headset: the companion front-left, low and near; the wall's cards within a
+  // head turn (plus a little shoulder) and between eye level and a comfortable look down
+  const fit = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    if (!a.brain.enabled) a.onTool('pet');
+    await new Promise((r) => setTimeout(r, 1500));
+    const pos = a.companion.group.position;
+    const eye = a.world.camera.getWorldPosition(pos.clone());
+    const fwd = a.world.camera.getWorldDirection(pos.clone()).setY(0).normalize();
+    const d = pos.clone().sub(eye);
+    const flat = Math.hypot(d.x, d.z);
+    const left = (Math.atan2(fwd.x * d.z - fwd.z * d.x, fwd.x * d.x + fwd.z * d.z) * 180) / Math.PI;
+    return { immersive: a.immersive, body: [left, (Math.atan2(-d.y, flat) * 180) / Math.PI, d.length()] };
+  });
+  check(
+    'in the headset the companion sits where a glance finds it: 15–35° to one side, 8–22° below the eyes, 0.6–1 m away',
+    fit.immersive && Math.abs(fit.body[0]) > 15 && Math.abs(fit.body[0]) < 35 && fit.body[1] > 8 && fit.body[1] < 22 && fit.body[2] > 0.6 && fit.body[2] < 1,
+    JSON.stringify(fit.body.map((x) => +x.toFixed(2))),
+  );
   await page.evaluate(() => window.netnote.app.closeSearch?.());
   await page.waitForTimeout(300);
 
@@ -1649,10 +1668,20 @@ async function explore(browser) {
       local: [local.x, local.y, local.z],
       cardW: a.cards[0].widthM,
       onTop: a.companion.bubble.mesh.material.depthTest === false,
+      immersive: a.immersive,
+      // where it is from your eyes: degrees left, degrees below, metres away
+      body: (() => {
+        const eye = a.world.camera.getWorldPosition(pos.clone());
+        const fwd = a.world.camera.getWorldDirection(pos.clone()).setY(0).normalize();
+        const d = pos.clone().sub(eye);
+        const flat = Math.hypot(d.x, d.z);
+        const left = (Math.atan2(fwd.x * d.z - fwd.z * d.x, fwd.x * d.x + fwd.z * d.z) * -180) / Math.PI;
+        return [left, (Math.atan2(-d.y, flat) * 180) / Math.PI, d.length()];
+      })(),
     };
   });
   check(
-    'it sits just outside the card, in front of it, and its bubble is never hidden',
+    'it sits clear of the card, nearer than it, and its bubble is never hidden',
     mochi.local[0] < -mochi.cardW / 2 && mochi.local[2] > 0 && mochi.onTop,
     mochi.local.map((x) => x.toFixed(2)).join(','),
   );

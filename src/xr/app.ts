@@ -3252,14 +3252,18 @@ export class NetNoteApp {
     // fades away while you write, search or read the insights: it never covers what you work on
     const busyPanel = this.writing || this.search.mesh.visible || this.insightsPanel.mesh.visible;
     this.companion.shown = this.brain.enabled && !busyPanel ? 1 : 0;
-    // just outside the lower-left corner of the card you read, a little in front of it (never behind
-    // or over its text); with no card open, at the left end of the menu
-    const card = this.cards.find((c) => c.mesh.visible && c.path && !this.onWall.has(c) && !this.pinned.has(c.path));
+    // Its own spot, fitted to the body: front-left, low and near (24° left of where you face, 15° below
+    // eye level, 0.85 m away), so it sits in the edge of your view where a glance finds it, closer
+    // than anything you read (it never hides text, and its depth never fights a panel's), clear of the
+    // graph's centre, the reading shelf on the right and the wall's first column. In the headset it
+    // follows you lazily like the menu; on a flat screen it stays by the menu's left end.
     const size = 0.075;
     const at = new Vector3();
-    if (card) {
-      card.mesh.updateMatrixWorld();
-      card.mesh.localToWorld(at.set(-card.widthM / 2 - size * 0.55, -card.heightM / 2 + size * 0.5, 0.05));
+    if (this.immersive) {
+      const a = this.dockYaw + (24 * Math.PI) / 180;
+      const pitch = (-15 * Math.PI) / 180;
+      const r = 0.85;
+      at.set(-Math.sin(a) * Math.cos(pitch) * r, Math.sin(pitch) * r, -Math.cos(a) * Math.cos(pitch) * r).add(eye);
     } else {
       this.dock.mesh.updateMatrixWorld();
       this.dock.mesh.localToWorld(at.set(-this.dock.widthM / 2 - size * 0.8, size * 0.2, 0.03));

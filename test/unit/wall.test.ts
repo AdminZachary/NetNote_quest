@@ -125,3 +125,24 @@ describe('sanitizeSavedWalls', () => {
     expect(sanitizeSavedWalls(undefined)).toBeNull();
   });
 });
+
+describe('the wall fits the body', () => {
+  const geo = new WallGeometry(0.7, 0.875);
+  it('every automatic spot is within a head turn plus a little shoulder, never behind you', () => {
+    const taken: WallSpot[] = [];
+    for (let i = 0; i < 10; i++) {
+      const s = geo.nextFree(taken)!;
+      expect(s.az).toBeGreaterThanOrEqual(-110);
+      expect(s.az).toBeLessThanOrEqual(-26);
+      // the card's centre between a little above eye level and a comfortable look down
+      const deg = (Math.atan2(s.h, WALL_R) * 180) / Math.PI;
+      expect(deg).toBeGreaterThan(-18);
+      expect(deg).toBeLessThan(6);
+      taken.push(s);
+    }
+  });
+  it('a card dropped high or low is kept in the comfortable band', () => {
+    expect(geo.clamp({ az: -60, h: 0.6 }).h).toBe(WALL_H[1]);
+    expect(geo.clamp({ az: -150, h: -0.9 })).toEqual({ az: WALL_AZ[0], h: WALL_H[0] });
+  });
+});
