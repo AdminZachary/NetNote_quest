@@ -18,8 +18,8 @@ import {
   DoubleSide,
   IcosahedronGeometry,
   InstancedMesh,
-  PlaneGeometry,
   ShaderMaterial,
+  SphereGeometry,
   type MeshBasicMaterial,
 } from '@iwsdk/core';
 
@@ -128,45 +128,47 @@ uniform float uFogNear;
 uniform float uFogFar;
 uniform float uSize;
 varying vec3 vCol;
-varying vec2 vUv;
+varying vec3 vN;
+varying vec3 vV;
 varying float vFog;
 void main() {
-  vec4 c = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-  float r = length((modelViewMatrix * instanceMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz);
-  c.xy += position.xy * r * uSize;
-  vUv = position.xy * 2.0;
+  // a real sphere round the star (not a card facing you): it has depth, parallax and is hidden by
+  // whatever stands in front of it
+  vec4 mv = modelViewMatrix * instanceMatrix * vec4(position * uSize, 1.0);
+  vN = normalize(normalMatrix * mat3(instanceMatrix) * normal);
+  vV = normalize(-mv.xyz);
 #ifdef USE_INSTANCING_COLOR
   vCol = instanceColor;
 #else
   vCol = vec3(1.0);
 #endif
-  vFog = smoothstep(uFogNear, uFogFar, -c.z);
-  gl_Position = projectionMatrix * c;
+  vFog = smoothstep(uFogNear, uFogFar, -mv.z);
+  gl_Position = projectionMatrix * mv;
 }`;
 
 const HALO_FRAG = /* glsl */ `
 uniform float uStrength;
 varying vec3 vCol;
-varying vec2 vUv;
+varying vec3 vN;
+varying vec3 vV;
 varying float vFog;
 void main() {
-  float d2 = dot(vUv, vUv);
-  if (d2 > 1.0) discard;
-  // a hot, nearly white core inside the wire shell, and a wide soft glow around it
-  float core = exp(-d2 * 160.0) * 1.0;
-  float glow = exp(-d2 * 5.0) * 0.22 + exp(-d2 * 30.0) * 0.35;
-  glow *= 1.0 - smoothstep(0.7, 1.0, d2);
-  vec3 c = mix(vCol, vec3(1.0), 0.45) * core + vCol * glow;
+  float ndv = abs(dot(normalize(vN), normalize(vV)));
+  // a glowing atmosphere: dense and hot towards the middle, a thin bright skin at the rim
+  float body = pow(ndv, 3.0) * 0.32 + pow(ndv, 14.0) * 0.55;
+  float core = pow(ndv, 90.0) * 1.1;
+  float rim = pow(1.0 - ndv, 4.0) * 0.18;
+  vec3 c = mix(vCol, vec3(1.0), 0.45) * core + vCol * (body + rim);
   gl_FragColor = vec4(c * uStrength * (1.0 - vFog * 0.75), 1.0);
 }`;
 
-/** One soft glow per star, sharing the stars' instances. Call `sync` after the stars change count. */
+/** One glowing atmosphere (a sphere, not a sprite) per star, sharing the stars' instances. Call `sync` after the stars change count. */
 export class Halos {
   readonly mesh: InstancedMesh;
   private readonly mat: ShaderMaterial;
-  private static readonly geo = new PlaneGeometry(1, 1);
+  private static readonly geo = new SphereGeometry(1, 20, 14);
 
-  constructor(stars: InstancedMesh, u: LumenUniforms, size = 4.2) {
+  constructor(stars: InstancedMesh, u: LumenUniforms, size = 2.1) {
     this.mat = new ShaderMaterial({
       vertexShader: HALO_VERT,
       fragmentShader: HALO_FRAG,

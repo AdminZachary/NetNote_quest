@@ -122,30 +122,78 @@ export class GraphView {
   private unspread(): void {
     if (this.basePos && this.basePos.length === this.positions.length) this.basePos.forEach((b, i) => this.positions[i]!.copy(b));
     this.basePos = null;
-    this.spreadNow = this.spreadTarget = 1;
+    this.spreadNow = this.spreadTarget = this.spreadFar = 1;
+    this.spreadVel = 0;
   }
+
+  /** the far stars' share of the spread: it follows the near ones with a lag, so the view unfolds in layers */
+  private spreadFar = 1;
+  /** spring velocity of `spreadNow` */
+  private spreadVel = 0;
 
   private stepSpread(dt: number): void {
     const fi = this.selected ? this.index.get(this.selected) : undefined;
     if (fi === undefined) this.spreadTarget = 1;
     const want = fi === undefined ? 1 : this.spreadTarget;
-    if (want === 1 && this.spreadNow === 1 && !this.basePos) return;
-    const k = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 8);
-    let next = this.spreadNow + (want - this.spreadNow) * k;
-    if (Math.abs(want - next) < 0.002) next = want;
+    if (want === 1 && this.spreadNow === 1 && this.spreadFar === 1 && !this.basePos) return;
+    let next: number;
+    if (this.reducedMotion) {
+      next = want;
+      this.spreadFar = want;
+      this.spreadVel = 0;
+    } else {
+      // a slightly springy follow (it settles with a small overshoot), then the far stars a beat later
+      // in small fixed steps, so a slow frame does not slow the spring down or make it unstable
+      const K = 90;
+      const C = 2 * Math.sqrt(K) * 0.78;
+      const total = Math.min(dt, 0.25);
+      const steps = Math.max(1, Math.ceil(total / (1 / 60)));
+      const h = total / steps;
+      next = this.spreadNow;
+      for (let k = 0; k < steps; k++) {
+        this.spreadVel += (K * (want - next) - C * this.spreadVel) * h;
+        next = Math.max(1, next + this.spreadVel * h);
+        if (next === 1 && this.spreadVel < 0) this.spreadVel = 0;
+      }
+      this.spreadFar += (next - this.spreadFar) * (1 - Math.exp(-total * 5));
+      if (Math.abs(want - next) < 0.002 && Math.abs(this.spreadVel) < 0.01) {
+        next = want;
+        this.spreadVel = 0;
+      }
+      if (Math.abs(this.spreadFar - next) < 0.002) this.spreadFar = next;
+    }
     this.spreadNow = next;
     if (!this.basePos) this.basePos = this.positions.map((p) => p.clone());
-    if (fi === undefined || next === 1) {
+    if (fi === undefined || (next === 1 && this.spreadFar === 1)) {
       this.unspread();
       return;
     }
     const c = this.basePos[fi]!;
     const near = this.neighboursOf(this.selected!);
+    // linked notes huddled close to the note open out to at least most of the typical link length,
+    // so none of them stays buried in it
+    const lens: number[] = [];
+    for (const id of near) {
+      const i = this.index.get(id);
+      if (i !== undefined) lens.push(this.basePos[i]!.distanceTo(c));
+    }
+    lens.sort((x, y) => x - y);
+    const typical = lens[Math.floor(lens.length / 2)] ?? 0;
+    const open = Math.min(1, next - 1);
+    const d = new Vector3();
     for (let i = 0; i < this.positions.length; i++) {
-      const b = this.basePos[i]!;
       if (i === fi) continue;
-      const f = near.has(this.nodes[i]!.id) ? next : 1 + (next - 1) * 1.6;
-      this.positions[i]!.copy(c).addScaledVector(b.clone().sub(c), f);
+      const b = this.basePos[i]!;
+      d.copy(b).sub(c);
+      const L = d.length();
+      if (near.has(this.nodes[i]!.id)) {
+        // out along its own link
+        const L1 = L + (Math.max(L, typical * 0.75) - L) * open;
+        this.positions[i]!.copy(c).addScaledVector(d, L > 1e-6 ? (L1 * next) / L : next);
+      } else {
+        // everything else further out still, a beat behind
+        this.positions[i]!.copy(c).addScaledVector(d, 1 + (this.spreadFar - 1) * 1.9);
+      }
     }
   }
 

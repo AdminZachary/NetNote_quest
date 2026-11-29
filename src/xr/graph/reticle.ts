@@ -1,7 +1,9 @@
 /**
- * The holographic target around the note you are reading. It wraps the star in three dimensions, so
- * it reads as a solid object from any side: a wireframe geodesic shell turning slowly, three gyroscope
- * rings on different axes turning the other ways, and a scan ring sliding up and down the shell. A
+ * The holographic HUD around the note you are reading. It wraps the star in three dimensions, so it
+ * reads as a solid object from any side: a soft glowing volume in a faint geodesic cage, then layered
+ * rings, each lying in its own plane and turning there (a tick dial round the equator with markers
+ * riding it, a dashed polar ring, a tilted ring of long arcs, an outer ring of brackets), all with a
+ * bright sweep running round them, and a scan band sliding up and down the cage. A
  * small data readout sits off to the side on a leader line (links out, links in). It opens out of the
  * star in about a third of a second when you pick a note, and it stands still when "reduce motion" is on.
  *
@@ -13,7 +15,10 @@ import {
   IcosahedronGeometry,
   LineSegments,
   MeshBasicMaterial,
-  TorusGeometry,
+  ConeGeometry,
+  RingGeometry,
+  ShaderMaterial,
+  SphereGeometry,
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
@@ -26,8 +31,11 @@ import {
   SpriteMaterial,
   Vector3,
 } from '@iwsdk/core';
+import { bubbleOpacity, glowBubble, hudRing, tickRing, type HudRingOptions } from './hud-ring';
 
 export const HUD = '#5ff2ff';
+/** the warm accent of the HUD (a few elements, against the cyan) */
+export const AMBER = '#ffb347';
 export const MONO = '"JetBrains Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace';
 
 export class Reticle {
@@ -35,11 +43,14 @@ export class Reticle {
   /** everything that wraps the star (scaled to the star's size, sits on it) */
   private readonly shell = new Group();
   private readonly geo: LineSegments;
-  private readonly gyros: Mesh[] = [];
-  private readonly scan: Mesh;
   private readonly lineMat: LineBasicMaterial;
-  private readonly ringMat: MeshBasicMaterial;
-  private readonly scanMat: MeshBasicMaterial;
+  /** the HUD rings, each on its own pivot (the pivot sets its plane, the ring turns in it) */
+  private readonly rings: { ring: Mesh<RingGeometry, ShaderMaterial>; pivot: Group; spin: number; strength: number }[] = [];
+  private readonly scan: Mesh<RingGeometry, ShaderMaterial>;
+  /** small markers riding round the equator ring */
+  private readonly markers = new Group();
+  private readonly markerMat: MeshBasicMaterial;
+  private readonly bubble: Mesh<SphereGeometry, ShaderMaterial>;
   private time = 0;
   private readonly readout: Sprite;
   private readonly leader: Line;
@@ -52,29 +63,45 @@ export class Reticle {
   constructor() {
     this.group.name = 'reticle';
     const add = { transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false } as const;
-    // the geodesic shell: the edges of a once-subdivided icosahedron (radius 1, scaled per frame)
-    this.lineMat = new LineBasicMaterial({ color: HUD, opacity: 0.5, ...add });
+    // a faint geodesic cage: the edges of a once-subdivided icosahedron (radius 1, scaled per frame)
+    this.lineMat = new LineBasicMaterial({ color: HUD, opacity: 0.22, ...add });
     this.geo = new LineSegments(new EdgesGeometry(new IcosahedronGeometry(1, 1)), this.lineMat);
-    // three gyroscope rings a little outside it, each on its own axis
-    this.ringMat = new MeshBasicMaterial({ color: HUD, opacity: 0.85, ...add });
-    const ringGeo = new TorusGeometry(1.22, 0.014, 6, 96);
-    for (const [x, y, z] of [
-      [Math.PI / 2, 0, 0],
-      [0, Math.PI / 2, Math.PI / 5],
-      [Math.PI / 3, 0, Math.PI / 2.6],
-    ] as const) {
+    // a soft glowing volume just inside it
+    this.bubble = glowBubble(HUD);
+    this.bubble.scale.setScalar(0.92);
+    // layered rings, each in its own plane: a tick dial round the equator, a dashed polar ring, a
+    // tilted ring of three long arcs, and an outer ring of four short brackets
+    const layers: { rot: [number, number, number]; o: HudRingOptions; spin: number; strength: number }[] = [
+      { rot: [Math.PI / 2, 0, 0], o: { inner: 1.24, outer: 1.4, color: HUD, ticks: 72, sweep: 0.3 }, spin: 0.12, strength: 1 },
+      { rot: [0, Math.PI / 2, 0], o: { inner: 1.1, outer: 1.15, color: HUD, arcs: 28, gap: 0.5, sweep: -0.2 }, spin: -0.2, strength: 0.8 },
+      { rot: [Math.PI / 3, Math.PI / 7, 0], o: { inner: 1.52, outer: 1.6, color: AMBER, arcs: 3, gap: 0.28, sweep: 0.4 }, spin: -0.3, strength: 0.8 },
+      { rot: [-Math.PI / 5, -Math.PI / 4, 0.3], o: { inner: 1.76, outer: 1.83, color: '#9ff8ff', arcs: 4, gap: 0.72, sweep: 0.15 }, spin: 0.18, strength: 0.9 },
+      { rot: [Math.PI / 2, 0, 0], o: { inner: 1.44, outer: 1.46, color: HUD, sweep: 0.5 }, spin: 0, strength: 0.45 },
+    ];
+    for (const l of layers) {
       const pivot = new Group();
-      pivot.rotation.set(x, y, z);
-      const ring = new Mesh(ringGeo, this.ringMat);
+      pivot.rotation.set(...l.rot);
+      const ring = hudRing(l.o);
       pivot.add(ring);
       this.shell.add(pivot);
-      this.gyros.push(ring);
+      this.rings.push({ ring, pivot, spin: l.spin, strength: l.strength });
     }
-    // the scan: a bright ring sliding from pole to pole over the shell
-    this.scanMat = new MeshBasicMaterial({ color: '#ffffff', opacity: 0.7, ...add });
-    this.scan = new Mesh(new TorusGeometry(1, 0.01, 4, 72), this.scanMat);
+    // three small chevrons riding the equator dial, pointing in at the star
+    this.markerMat = new MeshBasicMaterial({ color: '#ffffff', opacity: 0.9, ...add });
+    const cone = new ConeGeometry(0.05, 0.13, 3);
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const m = new Mesh(cone, this.markerMat);
+      m.position.set(Math.cos(a) * 1.5, 0, Math.sin(a) * 1.5);
+      // point inwards: the cone's tip (+y) turned towards the centre
+      m.lookAt(0, 0, 0);
+      m.rotateX(Math.PI / 2);
+      this.markers.add(m);
+    }
+    // the scan: a bright band sliding from pole to pole over the cage
+    this.scan = hudRing({ inner: 0.97, outer: 1.02, color: '#ffffff', sweep: 0.8 });
     this.scan.rotation.x = Math.PI / 2;
-    this.shell.add(this.geo, this.scan);
+    this.shell.add(this.bubble, this.geo, this.scan, this.markers);
     this.shell.traverse((o) => {
       o.raycast = () => undefined;
       o.frustumCulled = false;
@@ -150,17 +177,23 @@ export class Reticle {
     this.shell.position.copy(at);
     this.shell.scale.setScalar(shellR);
     const t = this.time;
-    this.geo.rotation.set(t * 0.07, t * 0.18, 0);
-    this.gyros[0]!.rotation.z = t * 0.6;
-    this.gyros[1]!.rotation.z = -t * 0.45;
-    this.gyros[2]!.rotation.z = t * 0.33;
+    this.geo.rotation.set(t * 0.05, t * 0.12, 0);
+    // the rings open one after another, from the inside out
+    this.rings.forEach((r, i) => {
+      const ki = Math.min(1, Math.max(0, k * 1.6 - i * 0.12));
+      r.ring.rotation.z = t * r.spin;
+      r.ring.scale.setScalar(0.7 + 0.3 * ki);
+      tickRing(r.ring, t, r.strength * ki);
+    });
+    this.markers.rotation.y = -t * 0.25;
+    this.markerMat.opacity = 0.9 * k;
     const y = Math.sin(t * 1.3) * 0.92;
     this.scan.position.y = y;
     const sr = Math.sqrt(Math.max(0, 1 - y * y)) * 1.02;
     this.scan.scale.set(sr, sr, 1);
-    this.lineMat.opacity = 0.5 * k;
-    this.ringMat.opacity = 0.85 * k;
-    this.scanMat.opacity = 0.55 * k * (0.4 + 0.6 * sr);
+    tickRing(this.scan, t, 0.7 * k * (0.4 + 0.6 * sr));
+    this.lineMat.opacity = 0.22 * k;
+    bubbleOpacity(this.bubble, 0.55 * k);
     // the readout: off to the upper right of the ring, on a short leader line
     this.draw(info.title, info.data);
     const R = (world * 0.5) / scale;
@@ -185,11 +218,15 @@ export class Reticle {
 
   dispose(): void {
     this.geo.geometry.dispose();
-    this.gyros[0]!.geometry.dispose();
-    this.scan.geometry.dispose();
     this.lineMat.dispose();
-    this.ringMat.dispose();
-    this.scanMat.dispose();
+    for (const r of [...this.rings.map((x) => x.ring), this.scan]) {
+      r.geometry.dispose();
+      r.material.dispose();
+    }
+    (this.markers.children[0] as Mesh).geometry.dispose();
+    this.markerMat.dispose();
+    this.bubble.geometry.dispose();
+    this.bubble.material.dispose();
     this.tex.dispose();
     this.readout.material.dispose();
     this.leader.geometry.dispose();

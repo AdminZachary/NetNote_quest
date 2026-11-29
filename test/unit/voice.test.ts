@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { joinPhrase } from '../../src/xr/keyboard/voice';
-import { keyRows } from '../../src/xr/ui/keyboard-panel';
+import { cleanTranscript, whisperLanguage } from '../../src/xr/keyboard/whisper';
+import { bendPoint, keyRows, unbendPoint } from '../../src/xr/ui/keyboard-panel';
 
 describe('dictation', () => {
   it('puts a space between words, none after a space or at the start', () => {
@@ -40,6 +41,37 @@ describe('the headset keyboard', () => {
         .flat()
         .map((k) => k.id);
       expect(new Set(ids).size).toBe(ids.length);
+    }
+  });
+});
+
+describe('on-device dictation', () => {
+  it('names the language for the model', () => {
+    expect(whisperLanguage('zh-CN')).toBe('chinese');
+    expect(whisperLanguage('en-US')).toBe('english');
+    expect(whisperLanguage('xx')).toBeUndefined();
+  });
+  it('drops what the model writes for silence', () => {
+    expect(cleanTranscript('  [BLANK_AUDIO] ')).toBe('');
+    expect(cleanTranscript(' hello   world ')).toBe('hello world');
+    expect(cleanTranscript('我想记一下')).toBe('我想记一下');
+  });
+});
+
+describe('the arc keyboard', () => {
+  it('its ends come round towards you, and every point unbends back to where it was', () => {
+    const end = bendPoint(0.23, 0);
+    expect(end.y).toBeLessThan(0);
+    expect(bendPoint(0, 0.1).y).toBeCloseTo(0.1);
+    for (const [x, y] of [
+      [0.2, 0.05],
+      [-0.21, 0.16],
+      [0, 0],
+    ] as const) {
+      const b = bendPoint(x, y);
+      const u = unbendPoint(b.x, b.y);
+      expect(u.x).toBeCloseTo(x, 6);
+      expect(u.y).toBeCloseTo(y, 6);
     }
   });
 });

@@ -168,6 +168,9 @@ async function desktop(browser) {
   await page.keyboard.type('Desk thoughts');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(500);
+  await page
+    .waitForFunction(() => [...window.netnote.library.vault.notes.values()].some((x) => x.name === 'Desk thoughts'), null, { timeout: 3000 })
+    .catch(() => undefined);
   const named = await page.evaluate(() => [...window.netnote.library.vault.notes.values()].some((x) => x.name === 'Desk thoughts'));
   check('"New note" puts you in its title; Enter renames it', named);
   await page.click('[data-testid=ws-delete]');
@@ -769,6 +772,7 @@ async function editing(browser) {
   await page.keyboard.type('Cue routine reward');
   await page.evaluate(() => window.netnote.app.onComposer('save'));
   await page.waitForTimeout(700);
+  await page.waitForFunction(() => window.netnote.app.cards[0]?.path === 'Cue routine reward.md', null, { timeout: 4000 }).catch(() => undefined);
   const r = await page.evaluate(() => {
     const v = window.netnote.library.vault;
     return {
@@ -860,6 +864,24 @@ async function mixedReality(browser) {
     'the thinking wall is fitted to the real wall on the left',
     !!r.wall && Math.abs(r.radius - 1.42) < 0.05,
     r.wall ? `ring ${r.radius.toFixed(2)} m` : 'no wall',
+  );
+
+  // writing: the keyboard lies flat on the real desk, not floating
+  await page.evaluate(() => window.netnote.app.openComposer({ kind: 'new' }, ''));
+  await page.waitForTimeout(400);
+  const kbDesk = await page.evaluate(() => {
+    const app = window.netnote.app;
+    const k = app.keyboard.mesh;
+    const V = k.position.constructor;
+    const n = new V(0, 0, 1).transformDirection(k.matrixWorld);
+    const out = { shown: k.visible, y: k.position.y, up: n.y, desk: app.kbAnchor?.desk ?? false };
+    app.cancelComposer();
+    return out;
+  });
+  check(
+    'in mixed reality the keyboard lies flat on the real desk',
+    kbDesk.shown && kbDesk.desk && Math.abs(kbDesk.y - 0.856) < 0.01 && kbDesk.up > 0.99,
+    JSON.stringify(kbDesk),
   );
 
   // tap a star, then tap the card's × with the hand ray, several times: the loop must keep running
@@ -1043,19 +1065,23 @@ async function handsDirect(browser) {
   );
   // a clap brings the web out (and puts it away); the hands come together fast from well apart
   const clap = async () => {
-    for (const x of [0.2, 0.2, 0.14, 0.08, 0.02, 0.02]) {
-      await page.evaluate((x) => {
-        const d = window.IWER_DEVICE;
-        const s = Math.SQRT1_2;
+    // the whole motion inside the page, so it is as quick as a real clap however slow the test driver is
+    await page.evaluate(async () => {
+      const d = window.IWER_DEVICE;
+      const s = Math.SQRT1_2;
+      const a = window.netnote.app;
+      // one app frame per position: wide apart, then together on the next frame (a quick clap)
+      for (const x of [0.2, 0.2, 0.02, 0.02]) {
         d.hands.left.position.set(-x, 1.25, -0.35);
         d.hands.right.position.set(x, 1.25, -0.35);
         d.hands.left.quaternion.set(0, 0, s, s);
         d.hands.right.quaternion.set(0, 0, -s, s);
         d.hands.left.updatePinchValue(0);
         d.hands.right.updatePinchValue(0);
-      }, x);
-      await page.waitForTimeout(45);
-    }
+        const t0 = a.clapTrace.at(-1)?.t ?? 0;
+        for (let w = 0; w < 80 && (a.clapTrace.at(-1)?.t ?? 0) <= t0; w++) await new Promise((r) => setTimeout(r, 5));
+      }
+    });
     await page.waitForTimeout(150);
     const shown = await page.evaluate(() => window.netnote.app.graphShown);
     clapTrace.push(await page.evaluate(() => window.netnote.app.clapTrace.map((p) => +p.d.toFixed(3)).join(',')));
@@ -1080,7 +1106,7 @@ async function handsDirect(browser) {
     JSON.stringify({ hiddenNow, out, away, clapTrace }),
   );
 
-  // both hands pinch empty space and pull apart: zoom with nothing selected, spread a selected note's context
+  // both hands close into fists and pull apart: zoom with nothing selected, explode a selected note's context
   const pull = async (from, to) => {
     await page.evaluate((x) => {
       const d = window.IWER_DEVICE;
@@ -1096,10 +1122,8 @@ async function handsDirect(browser) {
       }
     }, from);
     await page.waitForTimeout(200);
-    await page.evaluate(() => {
-      window.IWER_DEVICE.hands.left.updatePinchValue(1);
-      window.IWER_DEVICE.hands.right.updatePinchValue(1);
-    });
+    // the emulator's hands cannot close: say they are fists
+    await page.evaluate(() => (window.netnote.app.fistOverride = { left: true, right: true }));
     await page.waitForTimeout(150);
     for (let k = 1; k <= 8; k++) {
       await page.evaluate(
@@ -1117,10 +1141,7 @@ async function handsDirect(browser) {
       const a = window.netnote.app;
       return { pulling: !!a.pull, mode: a.pull?.mode ?? null, readout: a.pullReadout.sprite.visible, spread: a.graph.spread, scale: a.graph.root.scale.x };
     });
-    await page.evaluate(() => {
-      window.IWER_DEVICE.hands.left.updatePinchValue(0);
-      window.IWER_DEVICE.hands.right.updatePinchValue(0);
-    });
+    await page.evaluate(() => (window.netnote.app.fistOverride = null));
     await page.waitForTimeout(300);
     return r;
   };
@@ -1128,7 +1149,7 @@ async function handsDirect(browser) {
   const s0 = await page.evaluate(() => window.netnote.app.graph.root.scale.x);
   const z = await pull(0.08, 0.16);
   check(
-    'pulling both hands apart over empty space zooms the web, with a readout between the hands',
+    'two fists pulled apart zoom the web, with a readout between the hands',
     z.mode === 'zoom' && z.readout && z.scale > s0 * 1.4,
     JSON.stringify({ ...z, s0 }),
   );
@@ -1136,7 +1157,20 @@ async function handsDirect(browser) {
   const sp = await pull(0.08, 0.16);
   check('with a note selected, the same pull spreads its context open instead', sp.mode === 'spread' && sp.spread > 1.5, JSON.stringify(sp));
   const back = await pull(0.16, 0.08);
-  check('pushing the hands together closes it again', back.spread < 1.2, JSON.stringify(back));
+  check('bringing the fists together closes it again', back.spread < 1.2, JSON.stringify(back));
+  // pinching with both hands and pulling apart does nothing now (a pinch is for stars and panels)
+  await page.evaluate(() => window.netnote.app.graph.setSelected(null));
+  const pinchPull = await page.evaluate(async () => {
+    const d = window.IWER_DEVICE;
+    d.hands.left.updatePinchValue(1);
+    d.hands.right.updatePinchValue(1);
+    await new Promise((r) => setTimeout(r, 300));
+    const on = !!window.netnote.app.pull;
+    d.hands.left.updatePinchValue(0);
+    d.hands.right.updatePinchValue(0);
+    return on;
+  });
+  check('two pinches are not a pull', !pinchPull);
   await page.evaluate(() => window.netnote.app.graph.setSelected(null));
   check('Backspace on it removes text that was already there', kb.afterBack === 'Walking clears the head.', kb.afterBack);
   check(

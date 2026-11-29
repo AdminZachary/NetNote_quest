@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { azimuthOf, findTable, findWall, type Head, type PlaneInfo } from '../../src/xr/mr/surfaces';
+import { azimuthOf, findDesk, findTable, findWall, type Head, type PlaneInfo } from '../../src/xr/mr/surfaces';
 
 const head: Head = { x: 0, y: 1.2, z: 0, yaw: 0 }; // seated, facing -Z
 const plane = (p: Partial<PlaneInfo>): PlaneInfo => ({ orientation: 'horizontal', label: '', x: 0, y: 0, z: 0, width: 1, depth: 1, normalYaw: 0, ...p });
@@ -53,5 +53,20 @@ describe('findWall', () => {
     expect(findWall([right], head)).toBeNull();
     expect(findWall([{ ...leftWall, label: 'window' }], head)).toBeNull();
     expect(findWall([{ ...leftWall, x: -0.5 }], head)).toBeNull();
+  });
+});
+
+describe('findDesk', () => {
+  it('lays the keyboard on the desk under your hands, moved onto it if short of its edge', () => {
+    const planes = [plane({ label: 'floor', y: 0, width: 4, depth: 4 }), plane({ label: 'table', y: 0.75, z: -0.6, width: 1.2, depth: 0.7 })];
+    const d = findDesk(planes, head, { x: 0, z: -0.3 })!;
+    expect(d.y).toBeCloseTo(0.75);
+    expect(d.z).toBeLessThan(-0.3); // pulled forward onto the table
+    expect(Math.hypot(d.x, d.z)).toBeLessThanOrEqual(0.75);
+  });
+
+  it('nothing in reach: no desk', () => {
+    expect(findDesk([plane({ label: 'table', y: 0.75, z: -2, width: 1.2, depth: 0.7 })], head, { x: 0, z: -0.3 })).toBeNull();
+    expect(findDesk([plane({ label: 'floor', y: 0, width: 4, depth: 4 })], head, { x: 0, z: -0.3 })).toBeNull();
   });
 });

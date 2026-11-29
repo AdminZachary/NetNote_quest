@@ -79,7 +79,8 @@ import { WallBar } from './wall/wall-bar';
 import { Territories } from './overview/territories';
 import { MiniMap, MINI_R } from './overview/minimap';
 import { InsightsPanel } from './ui/insights-panel';
-import { findTable, findWall, type PlaneInfo, type TableSpot, type WallFit } from './mr/surfaces';
+import { FIST_JOINTS, isFist } from './interaction/fist';
+import { findDesk, findTable, findWall, type PlaneInfo, type TableSpot, type WallFit } from './mr/surfaces';
 import { INSIGHT_TABS, insightRows, pairKey, type InsightRow, type InsightTab } from '../app/insight-rows';
 import { FlowField, type FlowLink } from './motion/flows';
 import { Tethers, type TetherSpec } from './motion/tethers';
@@ -201,6 +202,8 @@ export class NetNoteApp {
   readonly editor = new NoteEditor();
   /** the headset's own keyboard, under whatever you are writing in */
   readonly keyboard = new KeyboardPanel();
+  /** where the keyboard was laid down, and for which panel (null: not up) */
+  kbAnchor: { panel: Surface; desk: boolean } | null = null;
   /** the microphone key on it */
   readonly dictation = new Dictation();
   readonly companion = new Companion();
@@ -223,7 +226,6 @@ export class NetNoteApp {
   private clapTrace: { t: number; d: number }[] = [];
   /** both hands pinching empty space and pulling: zoom the web, or spread the note in focus */
   private pull: { d0: number; scale0: number; spread0: number; mode: 'zoom' | 'spread' } | null = null;
-  private pinchSince = { left: 0, right: 0 };
   /** tests and screenshots: a ring held still at this place (world), instead of reading the hands */
   lensOverride: { centre: Vector3; radius: number } | null = null;
   /** a ring is forming near your face (not yet confirmed): a pinch then must not pull a card out */
@@ -371,10 +373,11 @@ export class NetNoteApp {
       if (!this.input.isActive) return;
       this.input.insert(joinPhrase(this.input.text.slice(0, this.input.caret), p));
     };
-    // no speech recognition here: the Quest keyboard's own microphone dictates instead
+    // no microphone here at all: the Quest keyboard's own microphone key is the last way left
     this.dictation.onUnavailable = () => this.input.isActive && this.input.showKeyboard();
     this.dictation.onChange = () => {
-      this.keyboard.listening = this.dictation.listening;
+      this.keyboard.voice = this.dictation.status;
+      this.keyboard.voiceProgress = this.dictation.progress;
       this.keyboard.invalidate();
     };
     this.editor.onAction = (id, data) => this.onEditor(id, data);
@@ -1272,29 +1275,38 @@ export class NetNoteApp {
   }
 
   /**
-   * The keyboard: low and close, tilted up towards you like a keyboard on a desk, in the direction of
-   * the panel you write in (within a fingertip's reach, below the panel so it never covers it).
+   * The keyboard lies on a desk in front of you, like a keyboard projected onto it, in the direction of
+   * the panel you write in. In mixed reality it finds the nearest real table or desk under your hands
+   * (scene planes) and lies flat on its top; in the open it lies on a pool of light at desk height. It
+   * is placed once when it comes up and then stays put (so it does not slide away as you lean in to
+   * type), and moves again only if you walk away from it or start writing in another panel.
    */
   private placeKeyboard(): void {
     const panel = this.typingPanel();
     const kb = this.keyboard;
     if (!panel) {
       kb.mesh.visible = false;
-      if (this.dictation.listening) this.dictation.stop();
+      this.kbAnchor = null;
+      if (this.dictation.busy) this.dictation.cancel();
       return;
     }
     const eye = this.home.position;
+    const flat = new Vector3(kb.mesh.position.x - eye.x, 0, kb.mesh.position.z - eye.z);
+    if (kb.mesh.visible && this.kbAnchor?.panel === panel && flat.length() < 0.75) return;
     const dir = panel.mesh.position.clone().sub(eye).setY(0);
     if (dir.lengthSq() < 1e-6) dir.set(-Math.sin(this.home.yaw), 0, -Math.cos(this.home.yaw));
     dir.normalize();
-    const target = eye
-      .clone()
-      .addScaledVector(dir, 0.42)
-      .setY(eye.y - 0.36);
-    if (!kb.mesh.visible) kb.mesh.position.copy(target);
-    else kb.mesh.position.lerp(target, 0.2);
-    faceTowards(kb.mesh, eye);
+    // the keys' near edge about 25 cm out from the eyes (the keyboard is ~17 cm deep)
+    const at = eye.clone().addScaledVector(dir, 0.33);
+    const desk = this.immersive ? findDesk(this.planeInfos(), { x: eye.x, y: eye.y, z: eye.z, yaw: this.home.yaw }, at) : null;
+    if (desk) at.set(desk.x, desk.y + 0.006, desk.z);
+    else at.y = eye.y - 0.55;
+    kb.mesh.position.copy(at);
+    // flat, its far edge away from you
+    kb.mesh.rotation.set(-Math.PI / 2, Math.atan2(eye.x - at.x, eye.z - at.z), 0, 'YXZ');
+    kb.mesh.updateMatrixWorld();
     kb.mesh.visible = true;
+    this.kbAnchor = { panel, desk: !!desk };
   }
 
   /** A key on the headset's keyboard. */
@@ -1341,7 +1353,8 @@ export class NetNoteApp {
         this.input.showKeyboard();
         break;
       case 'voice':
-        this.dictation.toggle(getLocale() === 'zh' ? 'zh-CN' : 'en-US');
+        // in the headset: record and transcribe on the device (see keyboard/whisper.ts)
+        this.dictation.toggle(getLocale() === 'zh' ? 'zh-CN' : 'en-US', this.immersive);
         break;
     }
     kb.typed(id);
@@ -1998,6 +2011,7 @@ export class NetNoteApp {
       this.wasPalmUp = palmUp;
       if (palm) this.sound.play(palmUp ? 'open' : 'close', palm.centre, null);
     }
+    this.updateFists(eye);
     this.updateMapHold();
     this.updatePull(eye);
     this.updateClap(eye);
@@ -2051,6 +2065,12 @@ export class NetNoteApp {
     return j ? palmPose(j[0]!, j[1]!, j[2]!, j[3]!, 'left') : null;
   }
 
+  private readonly fists = {
+    left: { on: false, since: 0, at: new Vector3() },
+    right: { on: false, since: 0, at: new Vector3() },
+  };
+  /** tests: the hands' shape (the emulator's hands cannot close) */
+  fistOverride: { left: boolean; right: boolean } | null = null;
   private readonly pinches = {
     left: { on: false, grab: false, at: new Vector3() },
     right: { on: false, grab: false, at: new Vector3() },
@@ -2159,14 +2179,45 @@ export class NetNoteApp {
   }
 
   /**
-   * Both hands pinch empty space at about the same moment and pull apart (or together). With nothing
-   * selected that zooms the whole web about its centre; with a note in focus it spreads that note's
-   * context open instead (and pushing the hands together closes it again). A readout between the
-   * hands shows how far. The response is damped a little, so the web never jumps under your hands.
+   * Fists, from the tracked hands (or a controller's grip button held, away from your face). For
+   * tests, `fistOverride` stands in for the hands' shape.
+   */
+  private updateFists(eye: Vector3): void {
+    const now = performance.now();
+    for (const h of ['left', 'right'] as const) {
+      const st = this.fists[h];
+      const was = st.on;
+      let on = false;
+      // only the pull reads fists, and it needs the web out (this also keeps the per-frame joint reads down)
+      const j = this.immersive && this.graphShown ? this.joints(h, [...(FIST_JOINTS as XRHandJoint[]), 'middle-finger-metacarpal']) : null;
+      if (j) {
+        on = this.fistOverride ? this.fistOverride[h] : isFist(j, was);
+        // where the fist is: the middle of the back of the hand
+        st.at.copy(j[FIST_JOINTS.length]!);
+      } else if (this.immersive && this.graphShown) {
+        const src = [...(this.world.session?.inputSources ?? [])].find((s) => s.handedness === h && !s.hand);
+        const grip = (this.world as unknown as { player?: { gripSpaces?: Record<string, Object3D | undefined> } }).player?.gripSpaces?.[h];
+        if (src?.gamepad?.buttons[1]?.pressed && grip) {
+          grip.getWorldPosition(st.at);
+          // a grip held up to the eye is the spyglass, not a fist
+          on = st.at.distanceTo(eye) > 0.3;
+        }
+      }
+      st.on = on;
+      if (on && !was) st.since = now;
+    }
+  }
+
+  /**
+   * Both hands close into fists and pull apart (or push together). With nothing selected that zooms
+   * the whole web about its centre; with a note in focus it opens that note out in an exploded view
+   * (its linked notes slide out along their links, the rest are pushed further and stay faint), and
+   * bringing the fists together closes it again. A readout between the hands shows how far. The
+   * response is damped, so the web never jumps under your hands.
    */
   private updatePull(eye: Vector3): void {
-    const { left: l, right: r } = this.pinches;
-    const both = this.immersive && this.graphShown && l.on && r.on && !l.grab && !r.grab;
+    const { left: l, right: r } = this.fists;
+    const both = this.immersive && this.graphShown && l.on && r.on;
     if (!both || this.mapHold || this.connect || this.panelDrag || this.manip.active || this.lens.active || this.writing) {
       if (this.pull) {
         this.pull = null;
@@ -2177,17 +2228,8 @@ export class NetNoteApp {
     }
     const d = l.at.distanceTo(r.at);
     if (!this.pull) {
-      // both pinches began together (within half a second) and neither landed on a panel
-      if (Math.abs(this.pinchSince.left - this.pinchSince.right) > 500) return;
-      if (performance.now() - Math.max(this.pinchSince.left, this.pinchSince.right) > 400) return;
-      if (
-        [this.dock, this.tools, this.composer, this.editor, this.search, this.insightsPanel, this.keyboard, ...this.cards].some(
-          (p) => p.mesh.visible && p.pointed,
-        )
-      )
-        return;
       this.pull = {
-        d0: Math.max(0.05, d),
+        d0: Math.max(0.08, d),
         scale0: this.graph.root.scale.x,
         spread0: this.graph.spread,
         mode: this.graph.selected ? 'spread' : 'zoom',
@@ -2201,8 +2243,10 @@ export class NetNoteApp {
     const ratio = d / p.d0;
     let label: string;
     if (p.mode === 'spread') {
-      this.graph.spreadTarget = Math.max(1, Math.min(4, p.spread0 * Math.pow(ratio, 1.3)));
-      label = `${t().spread} ×${this.graph.spreadTarget.toFixed(1)}`;
+      // fists brought together (closer than a hand's width): the view folds back up
+      if (d < 0.11) this.graph.spreadTarget = 1;
+      else this.graph.spreadTarget = Math.max(1, Math.min(4, p.spread0 * Math.pow(ratio, 1.5)));
+      label = this.graph.spreadTarget <= 1.001 ? t().spread + ' ×1' : `${t().spread} ×${this.graph.spreadTarget.toFixed(1)}`;
     } else {
       // damped: the web eases towards where your hands say, a third of the way each frame
       const want = Math.max(this.manip.minScale, Math.min(this.manip.maxScale, p.scale0 * Math.pow(ratio, 0.9)));
@@ -2220,7 +2264,7 @@ export class NetNoteApp {
     const mid = l.at.clone().lerp(r.at, 0.5);
     const ro = this.pullReadout;
     ro.set(label, PULL_LABEL);
-    ro.sprite.position.copy(mid).add(new Vector3(0, 0.05, 0));
+    ro.sprite.position.copy(mid).add(new Vector3(0, 0.07, 0));
     ro.setHeight(Math.max(0.3, mid.distanceTo(eye)) * Math.tan((1.4 * Math.PI) / 180), 1);
     ro.opacity = 1;
     ro.sprite.visible = true;
@@ -2238,8 +2282,8 @@ export class NetNoteApp {
       }
       const gap = j[0]!.distanceTo(j[1]!);
       const was = st.on;
-      st.on = was ? gap < 0.035 : gap < 0.018; // hysteresis, so a held pinch does not flicker
-      if (st.on && !was) this.pinchSince[h] = performance.now();
+      // hysteresis, so a held pinch does not flicker; a fist is never a pinch
+      st.on = was ? gap < 0.035 : gap < 0.018 && !this.fists[h].on;
       st.at.copy(j[0]!).lerp(j[1]!, 0.5);
       if (st.on && !was) st.grab = this.minimap.visible && st.at.distanceTo(centre) < reach;
       if (!st.on) st.grab = false;

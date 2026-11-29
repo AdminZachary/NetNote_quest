@@ -223,7 +223,11 @@ export abstract class Surface {
   private planePx(e: XRPointerEvent): { x: number; y: number } | null {
     const q = (e as unknown as { pointOnFace?: { x: number; y: number; z: number } }).pointOnFace ?? e.point;
     if (!q) return null;
-    const l = this.mesh.worldToLocal(new Vector3(q.x, q.y, q.z));
+    return this.localPx(this.mesh.worldToLocal(new Vector3(q.x, q.y, q.z)));
+  }
+
+  /** A point in the mesh's own space to canvas pixels (a bent surface undoes its bend here). */
+  protected localPx(l: Vector3): { x: number; y: number } {
     return { x: (l.x / this.widthM + 0.5) * this.pxW, y: (0.5 - l.y / this.heightM) * this.pxH };
   }
 
@@ -231,9 +235,7 @@ export abstract class Surface {
     if (e.uv) return { x: e.uv.x * this.pxW, y: (1 - e.uv.y) * this.pxH };
     // a fingertip (touch) hit has no uv: use the point on the panel nearest the finger
     if (!e.point) return null;
-    const l = this.mesh.worldToLocal(new Vector3(e.point.x, e.point.y, e.point.z));
-    const x = (l.x / this.widthM + 0.5) * this.pxW;
-    const y = (0.5 - l.y / this.heightM) * this.pxH;
+    const { x, y } = this.localPx(this.mesh.worldToLocal(new Vector3(e.point.x, e.point.y, e.point.z)));
     return x >= 0 && x <= this.pxW && y >= 0 && y <= this.pxH ? { x, y } : null;
   }
 

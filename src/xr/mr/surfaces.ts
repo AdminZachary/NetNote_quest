@@ -104,3 +104,30 @@ export function findWall(planes: readonly PlaneInfo[], head: Head): WallFit | nu
   const yaw = head.yaw + ((MID - best.az) * Math.PI) / 180;
   return { yaw, radius: Math.max(0.9, Math.min(1.6, best.dist - 0.08)), label: best.p.label };
 }
+
+/**
+ * The real surface to lay the keyboard on: the nearest flat surface at desk height (25–95 cm below the
+ * eyes) that lies under or just beyond `at` (where your hands would type). The spot is `at`, moved onto
+ * the surface if it was short of its edge, as long as that stays within reach (75 cm). Null in the open.
+ */
+export function findDesk(planes: readonly PlaneInfo[], head: Head, at: { x: number; z: number }): { x: number; y: number; z: number; label: string } | null {
+  let best: { x: number; y: number; z: number; label: string; score: number } | null = null;
+  for (const p of planes) {
+    if (p.orientation !== 'horizontal') continue;
+    const below = head.y - p.y;
+    if (below < 0.25 || below > 0.95) continue;
+    // the plane's own axes may be turned any way about the vertical, so only its inscribed circle
+    // (less a margin for the keys) is surely on it
+    const inner = Math.max(0, Math.min(p.width, p.depth) / 2 - 0.08);
+    const dx = at.x - p.x;
+    const dz = at.z - p.z;
+    const d = Math.hypot(dx, dz);
+    const k = d > inner && d > 1e-6 ? inner / d : 1;
+    const spot = { x: p.x + dx * k, z: p.z + dz * k };
+    const moved = Math.hypot(spot.x - at.x, spot.z - at.z);
+    if (Math.hypot(spot.x - head.x, spot.z - head.z) > 0.75 || moved > 0.45) continue;
+    const score = moved - (TABLE_LABELS.test(p.label) ? 0.1 : 0);
+    if (!best || score < best.score) best = { ...spot, y: p.y, label: p.label, score };
+  }
+  return best ? { x: best.x, y: best.y, z: best.z, label: best.label } : null;
+}

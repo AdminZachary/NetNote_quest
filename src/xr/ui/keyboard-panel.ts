@@ -13,7 +13,8 @@
  */
 import { t } from '../../app/i18n';
 import { COLORS } from '../theme';
-import { PlaneGeometry } from '@iwsdk/core';
+import { AdditiveBlending, Color, Mesh, PlaneGeometry, ShaderMaterial, type Vector3 } from '@iwsdk/core';
+import type { DictationStatus } from '../keyboard/voice';
 import { font, glassBox, panelBackground, type Ctx } from './draw';
 import { Surface } from './surface';
 
@@ -35,8 +36,8 @@ const W = 1320;
 const H = 520;
 const PAD = 18;
 const GAP = 10;
-/** how far the ends of the keyboard come towards you (m) */
-const CURVE = 0.035;
+/** the radius (m) of the arc the keyboard's rows follow, lying on the desk: its ends come round towards you */
+export const ARC_R = 0.62;
 const RIPPLE_MS = 380;
 
 const ROWS: Record<KeyLayer, string[]> = {
@@ -68,6 +69,71 @@ export function keyRows(layer: KeyLayer, shift: boolean): KeyDef[][] {
   return rows;
 }
 
+/**
+ * Bend a point of the flat keyboard (x right, y away from you from its near edge; metres) round an arc
+ * in its own plane, like a fan-shaped desk keyboard wrapping round you: the arc's centre is ARC_R
+ * towards you from the near edge, so the ends come round to your sides.
+ */
+export function bendPoint(x: number, y: number, R = ARC_R): { x: number; y: number } {
+  const r = R + y;
+  const a = x / R;
+  return { x: Math.sin(a) * r, y: Math.cos(a) * r - R };
+}
+
+/** The flat point a bent one came from (the inverse of `bendPoint`). */
+export function unbendPoint(x: number, y: number, R = ARC_R): { x: number; y: number } {
+  const r = Math.hypot(x, y + R);
+  const a = Math.atan2(x, y + R);
+  return { x: a * R, y: r - R };
+}
+
+const PAD_FRAG = /* glsl */ `
+uniform vec3 uColor;
+uniform float uOpacity;
+varying vec2 vUv;
+void main() {
+  // a pool of light on the desk under the keys: a bright rim, a grid of fine arcs and spokes, and a
+  // soft fill that fades towards the far edge
+  vec2 e = min(vUv, 1.0 - vUv);
+  float edge = min(e.x * 6.0, e.y * 3.0);
+  float rim = 1.0 - smoothstep(0.0, 0.05, edge);
+  vec2 g = abs(fract(vUv * vec2(36.0, 7.0)) - 0.5);
+  vec2 w = fwidth(vUv * vec2(36.0, 7.0));
+  float grid = max(1.0 - smoothstep(0.0, w.x * 1.2, g.x), 1.0 - smoothstep(0.0, w.y * 1.2, g.y));
+  float fill = 0.12 + 0.12 * (1.0 - vUv.y);
+  float a = rim * 0.9 + grid * 0.16 + fill;
+  gl_FragColor = vec4(uColor * a * uOpacity, 1.0);
+}`;
+
+/** The pool of light the keyboard rests on (bent like it), a little larger than the keys. */
+function deskPad(widthM: number, heightM: number): Mesh<PlaneGeometry, ShaderMaterial> {
+  const w = widthM + 0.03;
+  const h = heightM + 0.03;
+  const g = new PlaneGeometry(w, h, 40, 4);
+  const pos = g.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const b = bendPoint(pos.getX(i), pos.getY(i) + heightM / 2);
+    pos.setXY(i, b.x, b.y - heightM / 2);
+  }
+  pos.needsUpdate = true;
+  const m = new Mesh(
+    g,
+    new ShaderMaterial({
+      vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: PAD_FRAG,
+      uniforms: { uColor: { value: new Color(COLORS.accent) }, uOpacity: { value: 0.55 } },
+      transparent: true,
+      depthWrite: false,
+      blending: AdditiveBlending,
+      toneMapped: false,
+    }),
+  );
+  m.position.z = -0.004;
+  m.renderOrder = -1;
+  m.raycast = () => undefined;
+  return m;
+}
+
 export class KeyboardPanel extends Surface {
   layer: KeyLayer = 'abc';
   shift = false;
@@ -75,26 +141,48 @@ export class KeyboardPanel extends Surface {
   /** the last key pressed, when, and where on the canvas: a short flash and a ripple */
   private flash: { id: string; at: number; x: number; y: number } | null = null;
   private centres = new Map<string, { x: number; y: number }>();
-  /** dictation is on (the microphone key glows) */
-  listening = false;
+  /** what dictation is doing (the microphone key glows, shows a download or a spinner) */
+  voice: DictationStatus = 'idle';
+  /** the light the keys rest on (a real desk in mixed reality, or a virtual one) */
+  readonly pad: Mesh<PlaneGeometry, ShaderMaterial>;
+  voiceProgress = 0;
+
+  get listening(): boolean {
+    return this.voice === 'listening';
+  }
 
   constructor(widthM = 0.46) {
     super(widthM, W, H);
     this.keys = true;
     this.mesh.name = 'keyboard';
-    // curved round you: the ends come forward by a few centimetres (uv stays as on a flat plane, so
-    // rays and fingertips land on the keys they look like they land on)
-    const g = new PlaneGeometry(widthM, this.heightM, 32, 1);
+    // an arc in its own plane, like a fan-shaped keyboard lying on a desk: its ends come round
+    // towards you (uv stays as on the flat plane, so rays land on the keys they look like they land
+    // on; a fingertip's point is unbent in localPx)
+    const g = new PlaneGeometry(widthM, this.heightM, 40, 4);
     const pos = g.getAttribute('position');
-    const half = widthM / 2;
     for (let i = 0; i < pos.count; i++) {
-      const x = pos.getX(i) / half;
-      pos.setZ(i, CURVE * x * x);
+      const b = bendPoint(pos.getX(i), pos.getY(i) + this.heightM / 2);
+      pos.setXY(i, b.x, b.y - this.heightM / 2);
     }
     pos.needsUpdate = true;
     g.computeVertexNormals();
     this.mesh.geometry.dispose();
     this.mesh.geometry = g;
+    this.pad = deskPad(widthM, this.heightM);
+    this.mesh.add(this.pad);
+  }
+
+  protected localPx(l: Vector3): { x: number; y: number } {
+    const f = unbendPoint(l.x, l.y + this.heightM / 2);
+    return super.localPx({ x: f.x, y: f.y - this.heightM / 2, z: l.z } as Vector3);
+  }
+
+  private voiceLabel(idle: string): string {
+    const tr = t();
+    if (this.voice === 'listening') return tr.kbVoiceDone;
+    if (this.voice === 'loading') return `${Math.round(this.voiceProgress * 100)}%`;
+    if (this.voice === 'transcribing') return tr.kbVoiceWorking;
+    return idle;
   }
 
   /** What the key with this region id does (null for no key). */
@@ -113,13 +201,35 @@ export class KeyboardPanel extends Surface {
     if (this.flash) {
       if (performance.now() - this.flash.at > RIPPLE_MS) this.flash = null;
       this.invalidate();
-    } else if (this.listening && this.mesh.visible) this.invalidate(); // the microphone breathes
+    } else if (this.voice !== 'idle' && this.mesh.visible) this.invalidate(); // the microphone breathes
     super.update();
   }
 
   protected paint(ctx: Ctx): void {
     panelBackground(ctx, W, H, 40, COLORS.accent, false);
     const now = performance.now();
+    // fine guide lines between the rows with ticks along them: on the bent keyboard they read as
+    // concentric arcs, like a dial lying on the desk
+    {
+      const n = 6;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(95,242,255,0.16)';
+      ctx.lineWidth = 1.5;
+      for (let i = 0; i < n; i++) {
+        const y = PAD / 2 + ((H - PAD) * i) / (n - 1);
+        ctx.beginPath();
+        ctx.moveTo(PAD, y);
+        ctx.lineTo(W - PAD, y);
+        ctx.stroke();
+        for (let x = PAD; x <= W - PAD; x += 22) {
+          ctx.beginPath();
+          ctx.moveTo(x, y - 3);
+          ctx.lineTo(x, y + (((x - PAD) / 22) % 5 === 0 ? 7 : 3));
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
     const flashOn = this.flash && now - this.flash.at < 150;
     const rows = keyRows(this.layer, this.shift);
     this.actions.clear();
@@ -137,6 +247,7 @@ export class KeyboardPanel extends Surface {
         const special = k.action.type !== 'char' && k.action.type !== 'space';
         const on = (k.id === 'shift' && this.shift) || (k.id === 'layer' && this.layer === 'sym') || (k.id === 'voice' && this.listening);
         const lit = !!flashOn && this.flash?.id === k.id;
+        const label = k.id === 'voice' ? this.voiceLabel(k.label) : k.label;
         const hov = this.isHover(k.id);
         const rim = on || lit ? COLORS.accent : hov ? 'rgba(95,242,255,0.8)' : 'rgba(95,242,255,0.28)';
         glassBox(
@@ -151,9 +262,26 @@ export class KeyboardPanel extends Surface {
           lit ? 'rgba(20,80,96,0.95)' : special ? 'rgba(6,26,34,0.92)' : 'rgba(4,20,28,0.92)',
         );
         ctx.fillStyle = on || lit ? COLORS.accent : special ? COLORS.textDim : COLORS.text;
-        const px = k.label.length > 3 ? 26 : k.action.type === 'char' ? 40 : 36;
+        const px = label.length > 3 ? 26 : k.action.type === 'char' ? 40 : 36;
         ctx.font = font(px, k.action.type === 'char' ? 500 : 600);
-        ctx.fillText(k.label, r.x + r.w / 2, r.y + r.h / 2 + 1);
+        ctx.fillText(label, r.x + r.w / 2, r.y + r.h / 2 + 1);
+        if (k.id === 'voice' && (this.voice === 'loading' || this.voice === 'transcribing')) {
+          // the model downloading (an arc filling up) or working (an arc going round)
+          const cx = r.x + r.w / 2;
+          const cy = r.y + r.h / 2;
+          const rad = Math.min(r.w, r.h) * 0.46;
+          ctx.save();
+          ctx.strokeStyle = COLORS.accent;
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          if (this.voice === 'loading') ctx.arc(cx, cy, rad, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0.03, this.voiceProgress));
+          else {
+            const a = now / 160;
+            ctx.arc(cx, cy, rad, a, a + Math.PI * 0.6);
+          }
+          ctx.stroke();
+          ctx.restore();
+        }
         if (k.id === 'voice' && this.listening) {
           // a soft pulse round the microphone while it listens
           const p = 0.5 + 0.5 * Math.sin(now / 220);
