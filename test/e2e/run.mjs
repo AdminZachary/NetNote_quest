@@ -438,7 +438,7 @@ async function immersive(browser) {
   // the Quest keyboard keeps the rest in its own preview line and hands it over only as it closes,
   // by setting the field's value without an input event: Save must still get every word
   await page.evaluate(() => {
-    const f = document.querySelector('textarea[aria-label="text input"]');
+    const f = window.netnote.app.input.field;
     f.addEventListener('blur', () => (f.value = 'both are about retrieval'), { once: true });
   });
   check('while the keyboard is up, the writing card says so', await page.evaluate(() => window.netnote.app.input.typing));
@@ -483,6 +483,30 @@ async function immersive(browser) {
     mid.out.join('|') === 'Walking X clears the head.|Walking XY clears the head.|Walking XYZ clears the head.|Walking XY clears the head.' &&
       mid.caret === 'Walking XY'.length,
     JSON.stringify(mid),
+  );
+  // Meta's documented behaviour: each time the system keyboard comes up it is a new editing session
+  // whose every key writes its whole buffer over the field. Backspace with nothing typed in this
+  // session still removes what was there before; the field is a one-line text input, as in Meta's sample.
+  const back = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    a.openComposer({ kind: 'new' }, 'Walking helps');
+    a.onComposer('type');
+    const f = a.input.field;
+    const kind = f.tagName + ':' + (f.type ?? '');
+    const write = (v) => {
+      f.value = v;
+      f.setSelectionRange(v.length, v.length);
+      f.dispatchEvent(new window.Event('input', { bubbles: true }));
+      return a.input.text;
+    };
+    const steps = [write(''), write(''), write('s'), write('s!'), write('s'), write(''), write('')];
+    a.cancelComposer();
+    return { kind, steps };
+  });
+  check(
+    'headset keyboard: Backspace removes old text even with nothing typed yet, typing goes in at the cursor',
+    back.kind === 'INPUT:text' && back.steps.join('|') === 'Walking help|Walking hel|Walking hels|Walking hels!|Walking hels|Walking hel|Walking he',
+    JSON.stringify(back),
   );
   // Every one-line field (Find, a new name, a wall's name, a link's reason): the headset keyboard
   // sends Return BEFORE it hands its text over (with no input event). Finishing on Return must wait
@@ -866,24 +890,6 @@ async function mixedReality(browser) {
     r.wall ? `ring ${r.radius.toFixed(2)} m` : 'no wall',
   );
 
-  // writing: the keyboard lies flat on the real desk, not floating
-  await page.evaluate(() => window.netnote.app.openComposer({ kind: 'new' }, ''));
-  await page.waitForTimeout(400);
-  const kbDesk = await page.evaluate(() => {
-    const app = window.netnote.app;
-    const k = app.keyboard.mesh;
-    const V = k.position.constructor;
-    const n = new V(0, 0, 1).transformDirection(k.matrixWorld);
-    const out = { shown: k.visible, y: k.position.y, up: n.y, desk: app.kbAnchor?.desk ?? false };
-    app.cancelComposer();
-    return out;
-  });
-  check(
-    'in mixed reality the keyboard lies flat on the real desk',
-    kbDesk.shown && kbDesk.desk && Math.abs(kbDesk.y - 0.856) < 0.01 && kbDesk.up > 0.99,
-    JSON.stringify(kbDesk),
-  );
-
   // tap a star, then tap the card's × with the hand ray, several times: the loop must keep running
   await page.evaluate(() => {
     window.IWER_DEVICE.controlMode = 'programmatic';
@@ -1006,41 +1012,6 @@ async function handsDirect(browser) {
     );
   const typed = await poke('search', true);
   check('while you type, a resting fingertip presses nothing', typed.acted === null, String(typed.acted));
-  // the headset's own keyboard: each key changes the text at once, Backspace removes old text too
-  await page.evaluate(() => window.netnote.app.openComposer({ kind: 'new' }, 'Walking often clears the head.'));
-  await page.waitForTimeout(400);
-  const kb = await page.evaluate(() => {
-    const a = window.netnote.app;
-    const k = a.keyboard;
-    const c = a.composer;
-    const shown = k.mesh.visible;
-    const below = k.mesh.position.y < c.mesh.position.y - c.heightM / 2;
-    const press = (id) => {
-      k.repaint();
-      const r = k.regionCenter(id);
-      if (r) k.clickAt(r.x, r.y);
-    };
-    a.input.setCaret('Walking often'.length);
-    for (let i = 0; i < 6; i++) press('back');
-    const afterBack = a.input.text;
-    press('shift');
-    press('k:W');
-    press('k:e');
-    press('space');
-    const typed = a.input.text;
-    press('left');
-    press('left');
-    const caret = a.input.caret;
-    a.cancelComposer();
-    return { shown, below, afterBack, typed, caret };
-  });
-  await page.waitForTimeout(300);
-  const kbGone = await page.evaluate(() => !window.netnote.app.keyboard.mesh.visible);
-  check(
-    'while writing in the headset, its own keyboard sits below the panel, and goes when you are done',
-    kb.shown && kb.below && kbGone,
-    JSON.stringify({ shown: kb.shown, below: kb.below, kbGone }),
-  );
   await page.evaluate(() => window.netnote.app.select('Memory.md'));
   await page.waitForTimeout(400);
   const toss = await page.evaluate(() => {
@@ -1172,17 +1143,11 @@ async function handsDirect(browser) {
   });
   check('two pinches are not a pull', !pinchPull);
   await page.evaluate(() => window.netnote.app.graph.setSelected(null));
-  check('Backspace on it removes text that was already there', kb.afterBack === 'Walking clears the head.', kb.afterBack);
-  check(
-    'keys type at the cursor at once (shift for one capital)',
-    kb.typed === 'WalkingWe  clears the head.' && kb.caret === 'WalkingWe'.length - 1,
-    JSON.stringify(kb),
-  );
   await page.waitForTimeout(600);
   const pressed = await poke('search');
   check('a fingertip press on the menu works (no ray needed)', pressed.acted === 'search', String(pressed.acted));
   const onlyMenu = await page.evaluate(() => window.netnote.app.pokeable.map((o) => o.name).sort());
-  check('only the menu bar and the keyboard answer a fingertip; other panels take the ray', onlyMenu.join() === 'dock,keyboard,tools', onlyMenu.join());
+  check('only the menu bar answers a fingertip; other panels take the ray', onlyMenu.join() === 'dock,tools', onlyMenu.join());
   check('with hands, the menu sits within reach of a fingertip', pressed.dist < 0.56, `${pressed.dist.toFixed(2)} m`);
   await page.evaluate(() => window.netnote.app.closeSearch?.());
   await page.waitForTimeout(300);

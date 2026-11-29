@@ -61,8 +61,6 @@ export abstract class Surface {
   private pressed: HitRegion | null = null;
   /** Canvas position of the latest click, so a handler can tell where inside a region it landed. */
   lastPoint: { x: number; y: number } | null = null;
-  /** a keyboard: presses are typing, never held back by the "you are typing" guard */
-  protected keys = false;
   /** the frosted layer behind the text (panels that opt in with `useGlass`) */
   glass: GlassSlab | null = null;
   /** focus glow when nobody points at the panel (the app lowers it for cards in the background) */
@@ -223,11 +221,7 @@ export abstract class Surface {
   private planePx(e: XRPointerEvent): { x: number; y: number } | null {
     const q = (e as unknown as { pointOnFace?: { x: number; y: number; z: number } }).pointOnFace ?? e.point;
     if (!q) return null;
-    return this.localPx(this.mesh.worldToLocal(new Vector3(q.x, q.y, q.z)));
-  }
-
-  /** A point in the mesh's own space to canvas pixels (a bent surface undoes its bend here). */
-  protected localPx(l: Vector3): { x: number; y: number } {
+    const l = this.mesh.worldToLocal(new Vector3(q.x, q.y, q.z));
     return { x: (l.x / this.widthM + 0.5) * this.pxW, y: (0.5 - l.y / this.heightM) * this.pxH };
   }
 
@@ -235,7 +229,9 @@ export abstract class Surface {
     if (e.uv) return { x: e.uv.x * this.pxW, y: (1 - e.uv.y) * this.pxH };
     // a fingertip (touch) hit has no uv: use the point on the panel nearest the finger
     if (!e.point) return null;
-    const { x, y } = this.localPx(this.mesh.worldToLocal(new Vector3(e.point.x, e.point.y, e.point.z)));
+    const l = this.mesh.worldToLocal(new Vector3(e.point.x, e.point.y, e.point.z));
+    const x = (l.x / this.widthM + 0.5) * this.pxW;
+    const y = (0.5 - l.y / this.heightM) * this.pxH;
     return x >= 0 && x <= this.pxW && y >= 0 && y <= this.pxH ? { x, y } : null;
   }
 
@@ -284,7 +280,7 @@ export abstract class Surface {
       const p = this.toPx(e);
       if (!p) return;
       const touch = isTouch(e);
-      if (!this.keys && Surface.quiet(e)) return;
+      if (Surface.quiet(e)) return;
       this.downs.set(e.pointerId, { ...p, touch });
       const h = this.hitAt(p.x, p.y);
       if (h) {

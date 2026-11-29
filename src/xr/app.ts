@@ -35,7 +35,7 @@ import {
 import { relatedFor } from '../core/insights/engine';
 import { bounds, layoutGraph, type LayoutNode } from '../core/layout/force';
 import type { Library } from '../app/library';
-import { getLocale, reasonText, t } from '../app/i18n';
+import { reasonText, t } from '../app/i18n';
 import { GraphView } from './graph/graph-view';
 import { RoomManipulator } from './interaction/manipulate';
 import { TextInput } from './keyboard/text-input';
@@ -80,7 +80,7 @@ import { Territories } from './overview/territories';
 import { MiniMap, MINI_R } from './overview/minimap';
 import { InsightsPanel } from './ui/insights-panel';
 import { FIST_JOINTS, isFist } from './interaction/fist';
-import { findDesk, findTable, findWall, type PlaneInfo, type TableSpot, type WallFit } from './mr/surfaces';
+import { findTable, findWall, type PlaneInfo, type TableSpot, type WallFit } from './mr/surfaces';
 import { INSIGHT_TABS, insightRows, pairKey, type InsightRow, type InsightTab } from '../app/insight-rows';
 import { FlowField, type FlowLink } from './motion/flows';
 import { Tethers, type TetherSpec } from './motion/tethers';
@@ -93,14 +93,13 @@ import { HiddenLinks, LensRim, MAX_PAIRS } from './graph/hidden-links';
 import { Label, type LabelStyle } from './graph/labels';
 
 /** the zoom / spread readout between your hands */
+const KB_LOG_LABEL: LabelStyle = { px: 30, weight: 500, color: '#ffd166', pill: 'rgba(2,16,22,0.85)', maxWidth: 1400 };
 const PULL_LABEL: LabelStyle = { px: 44, weight: 600, color: '#5ff2ff', pill: 'rgba(2,16,22,0.72)', maxWidth: 600 };
 /** the reason under the lens: why the pair you look at probably belongs together */
 const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: COLORS.gold, pill: 'rgba(5,8,18,0.62)', maxWidth: 980 };
 import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
 import { NoteEditor } from './ui/note-editor';
-import { KeyboardPanel } from './ui/keyboard-panel';
-import { Dictation, joinPhrase } from './keyboard/voice';
 import { joinBlocks, splitBlocks } from '../core/markdown/blocks';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
 import { countAt, nextTourStop, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
@@ -200,12 +199,6 @@ export class NetNoteApp {
   readonly sound = new Sound();
   readonly tools = new ToolsRow();
   readonly editor = new NoteEditor();
-  /** the headset's own keyboard, under whatever you are writing in */
-  readonly keyboard = new KeyboardPanel();
-  /** where the keyboard was laid down, and for which panel (null: not up) */
-  kbAnchor: { panel: Surface; desk: boolean } | null = null;
-  /** the microphone key on it */
-  readonly dictation = new Dictation();
   readonly companion = new Companion();
   readonly brain: CompanionBrain;
   /** card motion: where each shelf card is gliding to, when it appeared, when its note changed */
@@ -219,6 +212,8 @@ export class NetNoteApp {
   private readonly lensCaption = new Label();
   /** the zoom / spread readout floating between your hands while you pull them apart */
   private readonly pullReadout = new Label();
+  /** ?kbdebug: the last few things the text field saw, floating over the panel you write in */
+  private readonly kbLog: { label: Label; text: string }[] = [];
   /** the web of notes is out (in the headset it starts put away, only the thinking wall is there) */
   graphShown = true;
   private lastClap = -1e9;
@@ -359,6 +354,23 @@ export class NetNoteApp {
     this.lensCaption.sprite.renderOrder = 5; // like the star names: a panel in front still covers it
     this.lensCaption.sprite.visible = false;
     scene.add(this.pullReadout.sprite);
+    if (/[?&]kbdebug\b/.test(location.search)) {
+      for (let i = 0; i < 6; i++) {
+        const label = new Label();
+        label.sprite.center.set(0.5, 0);
+        label.sprite.renderOrder = 12;
+        label.sprite.visible = false;
+        scene.add(label.sprite);
+        this.kbLog.push({ label, text: '' });
+      }
+      let n = 0;
+      this.input.onDebug = (line) => {
+        const t = `${++n} ${(performance.now() / 1000).toFixed(1)}s ${line}`;
+        console.log('[kb]', t);
+        for (let i = this.kbLog.length - 1; i > 0; i--) this.kbLog[i]!.text = this.kbLog[i - 1]!.text;
+        if (this.kbLog[0]) this.kbLog[0].text = t;
+      };
+    }
     this.pullReadout.sprite.center.set(0.5, 0);
     this.pullReadout.sprite.renderOrder = 6;
     this.pullReadout.sprite.visible = false;
@@ -366,20 +378,6 @@ export class NetNoteApp {
     this.register(this.tools.mesh, true); // the More row belongs to the menu bar
     this.register(this.editor.mesh, false);
     this.editor.mesh.visible = false;
-    this.register(this.keyboard.mesh, true); // a keyboard answers a fingertip as well as the ray
-    this.keyboard.mesh.visible = false;
-    this.keyboard.onAction = (id) => this.onKey(id);
-    this.dictation.onPhrase = (p) => {
-      if (!this.input.isActive) return;
-      this.input.insert(joinPhrase(this.input.text.slice(0, this.input.caret), p));
-    };
-    // no microphone here at all: the Quest keyboard's own microphone key is the last way left
-    this.dictation.onUnavailable = () => this.input.isActive && this.input.showKeyboard();
-    this.dictation.onChange = () => {
-      this.keyboard.voice = this.dictation.status;
-      this.keyboard.voiceProgress = this.dictation.progress;
-      this.keyboard.invalidate();
-    };
     this.editor.onAction = (id, data) => this.onEditor(id, data);
     this.tools.mesh.visible = false;
     this.tools.onAction = (id) => this.onTool(id as ToolAction);
@@ -628,19 +626,7 @@ export class NetNoteApp {
     this.followLazily(eye, quat);
     this.animateCards(dt, reduced);
     this.materializer.update();
-    this.placeKeyboard();
-    for (const s of [
-      this.dock,
-      this.tools,
-      this.composer,
-      this.editor,
-      this.keyboard,
-      this.search,
-      this.insightsPanel,
-      this.wallBar,
-      ...this.cards,
-      ...this.tags,
-    ]) {
+    for (const s of [this.dock, this.tools, this.composer, this.editor, this.search, this.insightsPanel, this.wallBar, ...this.cards, ...this.tags]) {
       s.update();
       s.tickGlass(dt, reduced);
     }
@@ -648,6 +634,7 @@ export class NetNoteApp {
     this.hint.update();
     this.hint.tick(dt);
     this.input.poll();
+    this.updateKbLog();
     if (this.composer.mesh.visible) this.composer.tick(dt);
     if (this.editor.mesh.visible) this.editor.tick(dt);
     for (const c of this.cards) c.glide(dt);
@@ -1256,7 +1243,7 @@ export class NetNoteApp {
     render();
     // the writing card sits low and close, where the keyboard will appear just beneath it
     // (the menu steps aside meanwhile, so nothing sits between the card and the keyboard)
-    const p = shelfPoint(this.home, 0, this.immersive ? -0.03 : -0.1, 0.62);
+    const p = shelfPoint(this.home, 0, -0.1, 0.62);
     this.composer.mesh.position.copy(p);
     faceTowards(this.composer.mesh, this.home.position);
     this.composer.mesh.visible = true;
@@ -1264,102 +1251,23 @@ export class NetNoteApp {
     if (!this.immersive) this.input.showKeyboard(); // desktop: type straight away
   }
 
+  /** ?kbdebug: stack the field's log above the panel you write in. */
+  private updateKbLog(): void {
+    if (!this.kbLog.length) return;
+    const panel = this.editor.mesh.visible ? this.editor : this.composer.mesh.visible ? this.composer : this.search.mesh.visible ? this.search : null;
+    const eye = this.headPose().pos;
+    this.kbLog.forEach((l, i) => {
+      l.label.sprite.visible = !!panel && !!l.text;
+      if (!panel || !l.text) return;
+      l.label.set(l.text, KB_LOG_LABEL);
+      const p = panel.mesh.position.clone().add(new Vector3(0, panel.heightM / 2 + 0.02 + i * 0.022, 0));
+      l.label.sprite.position.copy(p);
+      l.label.setHeight(Math.max(0.3, p.distanceTo(eye)) * Math.tan((1.1 * Math.PI) / 180), 1);
+      l.label.opacity = 1 - i * 0.12;
+    });
+  }
+
   /** Is a writing panel (the writing card or the note editor) open? */
-  /** Which panel you are writing in now (the keyboard sits under it), or null. */
-  private typingPanel(): Surface | null {
-    if (!this.immersive || !this.input.isActive) return null;
-    if (this.editor.mesh.visible) return this.editor;
-    if (this.composer.mesh.visible) return this.composer;
-    if (this.search.mesh.visible) return this.search;
-    return null;
-  }
-
-  /**
-   * The keyboard lies on a desk in front of you, like a keyboard projected onto it, in the direction of
-   * the panel you write in. In mixed reality it finds the nearest real table or desk under your hands
-   * (scene planes) and lies flat on its top; in the open it lies on a pool of light at desk height. It
-   * is placed once when it comes up and then stays put (so it does not slide away as you lean in to
-   * type), and moves again only if you walk away from it or start writing in another panel.
-   */
-  private placeKeyboard(): void {
-    const panel = this.typingPanel();
-    const kb = this.keyboard;
-    if (!panel) {
-      kb.mesh.visible = false;
-      this.kbAnchor = null;
-      if (this.dictation.busy) this.dictation.cancel();
-      return;
-    }
-    const eye = this.home.position;
-    const flat = new Vector3(kb.mesh.position.x - eye.x, 0, kb.mesh.position.z - eye.z);
-    if (kb.mesh.visible && this.kbAnchor?.panel === panel && flat.length() < 0.75) return;
-    const dir = panel.mesh.position.clone().sub(eye).setY(0);
-    if (dir.lengthSq() < 1e-6) dir.set(-Math.sin(this.home.yaw), 0, -Math.cos(this.home.yaw));
-    dir.normalize();
-    // the keys' near edge about 25 cm out from the eyes (the keyboard is ~17 cm deep)
-    const at = eye.clone().addScaledVector(dir, 0.33);
-    const desk = this.immersive ? findDesk(this.planeInfos(), { x: eye.x, y: eye.y, z: eye.z, yaw: this.home.yaw }, at) : null;
-    if (desk) at.set(desk.x, desk.y + 0.006, desk.z);
-    else at.y = eye.y - 0.55;
-    kb.mesh.position.copy(at);
-    // flat, its far edge away from you
-    kb.mesh.rotation.set(-Math.PI / 2, Math.atan2(eye.x - at.x, eye.z - at.z), 0, 'YXZ');
-    kb.mesh.updateMatrixWorld();
-    kb.mesh.visible = true;
-    this.kbAnchor = { panel, desk: !!desk };
-  }
-
-  /** A key on the headset's keyboard. */
-  private onKey(id: string): void {
-    const a = this.keyboard.actionOf(id);
-    if (!a || !this.input.isActive) return;
-    const kb = this.keyboard;
-    switch (a.type) {
-      case 'char':
-        if (a.char === '[[]]') {
-          this.input.insert('[[]]');
-          this.input.moveCaret(-2);
-        } else this.input.insert(a.char);
-        if (kb.shift) {
-          kb.shift = false;
-          kb.invalidate();
-        }
-        break;
-      case 'space':
-        this.input.insert(' ');
-        break;
-      case 'back':
-        this.input.backspace();
-        break;
-      case 'enter':
-        this.input.enter();
-        break;
-      case 'left':
-        this.input.moveCaret(-1);
-        break;
-      case 'right':
-        this.input.moveCaret(1);
-        break;
-      case 'shift':
-        kb.shift = !kb.shift;
-        kb.invalidate();
-        break;
-      case 'layer':
-        kb.layer = kb.layer === 'abc' ? 'sym' : 'abc';
-        kb.shift = false;
-        kb.invalidate();
-        break;
-      case 'system':
-        this.input.showKeyboard();
-        break;
-      case 'voice':
-        // in the headset: record and transcribe on the device (see keyboard/whisper.ts)
-        this.dictation.toggle(getLocale() === 'zh' ? 'zh-CN' : 'en-US', this.immersive);
-        break;
-    }
-    kb.typed(id);
-  }
-
   get writing(): boolean {
     return this.composer.mesh.visible || this.editor.mesh.visible;
   }
@@ -1396,7 +1304,7 @@ export class NetNoteApp {
     this.input.onSubmit = () => void this.saveEditor();
     this.input.onCancel = () => this.closeEditor();
     render();
-    const p = shelfPoint(this.home, 0, this.immersive ? 0.02 : -0.06, 0.66);
+    const p = shelfPoint(this.home, 0, -0.06, 0.66);
     this.editor.mesh.position.copy(p);
     faceTowards(this.editor.mesh, this.home.position);
     this.editor.mesh.visible = true;

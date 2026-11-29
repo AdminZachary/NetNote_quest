@@ -48,6 +48,15 @@ export function singleLine(text: string, caret: number): { text: string; caret: 
   return { text: out, caret: head.length, submitted: /\n$/.test(before) };
 }
 
+/** Remove the character just before the cursor (a whole surrogate pair at once). */
+export function backspaceAt(text: string, caret: number): { text: string; caret: number } {
+  if (caret <= 0) return { text, caret: 0 };
+  const head = Array.from(text.slice(0, caret));
+  head.pop();
+  const h = head.join('');
+  return { text: h + text.slice(caret), caret: h.length };
+}
+
 /** Remove the word (and spaces) just before the cursor. */
 export function deleteWordBefore(text: string, caret: number): { text: string; caret: number } {
   const head = text.slice(0, caret).replace(/(\s*\S+|\s+)$/u, '');
@@ -93,8 +102,25 @@ export class InsertSegment {
   }
 }
 
+/** Marks the headset field as "holding something", so a Backspace on an empty keyboard still shows. */
+export const MARK = '\u200b';
+
+const show = (v: string): string => v.replace(new RegExp(MARK, 'g'), '·').slice(-24);
+
 export class TextInput {
-  private field: HTMLTextAreaElement;
+  /** the field for a desktop or Bluetooth keyboard (several lines) */
+  private area: HTMLTextAreaElement;
+  /**
+   * The field the headset's system keyboard types into: a plain one-line text input, as in Meta's
+   * own sample (a textarea is not what the immersive keyboard is made for).
+   */
+  private line: HTMLInputElement;
+  /** whichever of the two is in use */
+  private field: HTMLTextAreaElement | HTMLInputElement;
+  /** what the headset keyboard's own buffer held at its last write (without the mark) */
+  private buffer = '';
+  /** ?kbdebug: every event the field sees */
+  onDebug: ((line: string) => void) | null = null;
   private state: TextSessionState = { text: '', caret: 0, keyboardOpen: false };
   private listener: TextListener | null = null;
   private active = false;
@@ -117,12 +143,20 @@ export class TextInput {
 
   constructor(private env: KeyboardEnv) {
     const doc = env.document;
-    this.field = doc.createElement('textarea');
-    this.field.setAttribute('aria-label', 'text input');
-    this.field.setAttribute('autocapitalize', 'sentences');
-    this.field.setAttribute('autocomplete', 'off');
+    this.area = doc.createElement('textarea');
+    this.line = doc.createElement('input');
+    this.line.type = 'text';
+    for (const el of [this.area, this.line]) this.attach(el);
+    this.field = this.area;
+  }
+
+  /** Style a hidden field, put it in the page and listen to it (only the field in use acts). */
+  private attach(el: HTMLTextAreaElement | HTMLInputElement): void {
+    el.setAttribute('aria-label', 'text input');
+    el.setAttribute('autocapitalize', 'sentences');
+    el.setAttribute('autocomplete', 'off');
     // On screen but invisible: an off-screen field makes the page scroll while typing (Meta's note).
-    Object.assign(this.field.style, {
+    Object.assign(el.style, {
       position: 'fixed',
       left: '0',
       bottom: '0',
@@ -135,26 +169,40 @@ export class TextInput {
       zIndex: '-1',
       pointerEvents: 'none',
     });
-    doc.body.appendChild(this.field);
-    this.field.addEventListener('input', (e) => {
+    this.env.document.body.appendChild(el);
+    el.addEventListener('input', (e) => {
+      if (el !== this.field) return;
+      const ie = e as InputEvent;
+      this.log(`input ${ie.inputType ?? ''} "${(ie.data ?? '').slice(0, 12)}" → "${show(el.value)}"`);
       this.onTyped?.();
-      this.seen = this.field.value;
       if (this.segment) return this.sync();
-      const fixed = repairReplace(this.state.text, this.state.caret, this.field.value, (e as InputEvent).data ?? null);
+      this.seen = el.value;
+      const fixed = repairReplace(this.state.text, this.state.caret, el.value, ie.data ?? null);
       if (fixed) {
-        this.field.value = fixed.text;
-        this.field.setSelectionRange(fixed.caret, fixed.caret);
+        el.value = fixed.text;
+        el.setSelectionRange(fixed.caret, fixed.caret);
       }
       this.sync();
     });
-    this.field.addEventListener('blur', () => {
+    for (const t of ['compositionstart', 'compositionend', 'keydown'] as const)
+      el.addEventListener(t, (e) => el === this.field && this.log(`${t} ${(e as KeyboardEvent).key ?? (e as CompositionEvent).data ?? ''}`));
+    el.addEventListener('blur', () => {
+      if (el !== this.field) return;
+      this.log('blur');
       this.state.keyboardOpen = false;
       this.emit();
     });
-    this.field.addEventListener('focus', () => {
+    el.addEventListener('focus', () => {
+      if (el !== this.field) return;
+      this.log('focus');
       this.state.keyboardOpen = true;
       this.emit();
     });
+  }
+
+  /** A line for the on-headset keyboard log (?kbdebug). */
+  private log(line: string): void {
+    this.onDebug?.(line);
   }
 
   get text(): string {
@@ -188,6 +236,7 @@ export class TextInput {
    */
   poll(): void {
     if (!this.active || this.field.value === this.seen) return;
+    this.log(`value set without an event → "${show(this.field.value)}"`);
     this.seen = this.field.value;
     // handed over while the keyboard is no longer focused: it has been closed
     if (this.env.document.activeElement !== this.field) this.requested = false;
@@ -297,17 +346,34 @@ export class TextInput {
       this.field.blur();
     }
     if (this.env.session()) {
-      // headset: the keyboard writes its own buffer into the field; start it empty at the cursor
+      // headset: the system keyboard types into the one-line field
+      if (this.field !== this.line) {
+        this.area.blur();
+        this.field = this.line;
+        this.segment = null;
+      }
+      // Each time the keyboard comes up it starts a new editing session with an empty buffer of its
+      // own, and its first key overwrites the whole field (Meta's documented behaviour). So the field
+      // never holds the note, only what this keyboard session typed, spliced in at the cursor. It
+      // starts out holding just the mark, so that a Backspace with nothing typed yet still changes
+      // the field (the keyboard writes its empty buffer over the mark) and can be seen.
       if (!this.segment || this.env.document.activeElement !== this.field) {
         this.segment = InsertSegment.at(this.state.text, this.state.caret);
-        this.field.value = '';
-        this.seen = '';
+        this.buffer = '';
+        this.field.value = MARK;
+        this.seen = MARK;
       }
       this.requested = true;
-    } else if (this.segment) {
-      this.segment = null;
-      this.field.value = this.state.text;
-      this.seen = this.field.value;
+    } else {
+      if (this.field !== this.area) {
+        this.line.blur();
+        this.field = this.area;
+      }
+      if (this.segment) {
+        this.segment = null;
+        this.field.value = this.state.text;
+        this.seen = this.field.value;
+      }
     }
     const focus = (): void => {
       this.field.focus({ preventScroll: true });
@@ -316,11 +382,19 @@ export class TextInput {
     };
     focus();
     const s = this.env.session();
+    this.log(`show keyboard: focused ${this.env.document.activeElement === this.field}, system keyboard ${this.systemKeyboard}`);
     if (s && this.env.document.activeElement !== this.field) {
+      // focus from inside the session's own select event, as Meta's sample does (that is the user
+      // gesture the browser wants before it shows the keyboard)
       const retry = (): void => {
+        s.removeEventListener('select', retry);
         s.removeEventListener('selectend', retry);
-        if (this.active) focus();
+        if (this.active && this.env.document.activeElement !== this.field) {
+          focus();
+          this.log(`focus from select: ${this.env.document.activeElement === this.field}`);
+        }
       };
+      s.addEventListener('select', retry);
       s.addEventListener('selectend', retry);
     }
   }
@@ -332,53 +406,9 @@ export class TextInput {
   /** Move the cursor (e.g. pinching a spot in the text on the panel). */
   setCaret(i: number): void {
     this.state.caret = Math.max(0, Math.min(this.state.text.length, i));
-    if (this.segment) this.segment = InsertSegment.at(this.state.text, this.state.caret, this.field.value);
+    if (this.segment) this.segment = InsertSegment.at(this.state.text, this.state.caret, this.buffer);
     else this.field.setSelectionRange(this.state.caret, this.state.caret);
     this.emit();
-  }
-
-  /** Type text at the cursor (the headset's own keyboard). */
-  insert(s: string): void {
-    if (!this.active || !s) return;
-    if (!this.multiline && s.includes('\n')) {
-      this.onSubmit?.();
-      return;
-    }
-    const { text, caret } = this.state;
-    this.setValue(text.slice(0, caret) + s + text.slice(caret), caret + s.length);
-  }
-
-  /** Remove the character just before the cursor (a whole emoji or surrogate pair at once). */
-  backspace(): void {
-    const { text, caret } = this.state;
-    if (!this.active || caret <= 0) return;
-    const head = Array.from(text.slice(0, caret));
-    head.pop();
-    const h = head.join('');
-    this.setValue(h + text.slice(caret), h.length);
-  }
-
-  /** Move the cursor by whole characters. */
-  moveCaret(by: number): void {
-    if (!this.active) return;
-    const { text, caret } = this.state;
-    let i = caret;
-    for (let k = 0; k < Math.abs(by); k++) {
-      if (by < 0 && i > 0) i -= /[\udc00-\udfff]/.test(text[i - 1] ?? '') && i > 1 ? 2 : 1;
-      if (by > 0 && i < text.length) i += /[\ud800-\udbff]/.test(text[i] ?? '') ? 2 : 1;
-    }
-    this.setCaret(i);
-  }
-
-  /** Return on the headset's own keyboard: a new line, or "done" on a one-line field. */
-  enter(): void {
-    if (!this.active) return;
-    if (this.multiline) this.insert('\n');
-    else this.onSubmit?.();
-  }
-
-  get isMultiline(): boolean {
-    return this.multiline;
   }
 
   /** Remove the word just before the cursor. */
@@ -420,7 +450,7 @@ export class TextInput {
   }
 
   private setValue(text: string, caret: number): void {
-    if (this.segment) this.segment = InsertSegment.at(text, caret, this.field.value);
+    if (this.segment) this.segment = InsertSegment.at(text, caret, this.buffer);
     else {
       this.field.value = text;
       this.field.setSelectionRange(caret, caret);
@@ -432,11 +462,34 @@ export class TextInput {
   }
 
   private sync(): void {
-    this.seen = this.field.value;
+    const raw = this.field.value;
+    this.seen = raw;
     if (this.segment) {
-      const r = this.segment.apply(this.field.value, this.field.selectionStart ?? this.field.value.length);
+      if (raw === '' && this.buffer === '') {
+        // a Backspace with nothing of this keyboard session's left to remove: the keyboard wrote its
+        // empty buffer over the mark. Remove the character before the cursor ourselves.
+        const r = backspaceAt(this.state.text, this.state.caret);
+        this.log('backspace into the note');
+        this.state.text = r.text;
+        this.state.caret = r.caret;
+        this.segment = InsertSegment.at(r.text, r.caret, '');
+        this.field.value = MARK;
+        this.seen = MARK;
+        this.emit();
+        return;
+      }
+      const sel = this.field.selectionStart ?? raw.length;
+      const clean = raw.split(MARK).join('');
+      const marks = raw.slice(0, sel).split(MARK).length - 1;
+      const r = this.segment.apply(clean, sel - marks);
       this.state.text = r.text;
       this.state.caret = r.caret;
+      this.buffer = clean;
+      if (!clean) {
+        // everything this session typed is gone again: put the mark back for the next Backspace
+        this.field.value = MARK;
+        this.seen = MARK;
+      }
     } else {
       this.state.text = this.field.value;
       this.state.caret = this.field.selectionStart ?? this.field.value.length;
@@ -449,7 +502,7 @@ export class TextInput {
       this.state.caret = r.caret;
       if (this.segment) {
         // the keyboard keeps its own buffer (break included): what it already holds is not typed again
-        this.segment = InsertSegment.at(r.text, r.caret, this.field.value);
+        this.segment = InsertSegment.at(r.text, r.caret, this.buffer);
       } else {
         this.field.value = r.text;
         this.field.setSelectionRange(r.caret, r.caret);
@@ -468,6 +521,7 @@ export class TextInput {
 
   dispose(): void {
     this.end();
-    this.field.remove();
+    this.area.remove();
+    this.line.remove();
   }
 }

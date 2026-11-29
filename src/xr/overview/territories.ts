@@ -1,34 +1,84 @@
 /**
  * Seeing the whole while reading a part: every topic the insight engine found gets a faint coloured
- * sphere of light round its notes and a name label; bridge notes (holding several topics together) get
- * a small gold gyroscope of two crossed rings turning round them. All of it is solid 3D, nothing drawn
- * flat and turned to face you. Labels sit on one row just above the graph, in the left-to-right order of their territories,
+ * glow around its notes and a name label; bridge notes (holding several topics together) get a gold
+ * ring. Labels sit on one row just above the graph, in the left-to-right order of their territories,
  * pushed apart so they never overlap, with a thin leader line down to each territory. A territory
  * fades when your head is inside it (you are reading there, not surveying).
  */
 import {
+  AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
+  CanvasTexture,
   Color,
   Group,
   LineBasicMaterial,
   LineSegments,
   Matrix4,
-  Mesh,
-  RingGeometry,
-  ShaderMaterial,
-  SphereGeometry,
+  NormalBlending,
+  SRGBColorSpace,
+  Sprite,
+  SpriteMaterial,
   Vector3,
 } from '@iwsdk/core';
-import { bubbleOpacity, glowBubble, hudRing, tickRing } from '../graph/hud-ring';
 import type { Bridge, Topic } from '../../core/insights/engine';
 import type { GraphView } from '../graph/graph-view';
 import { Label, TOPIC_LABEL } from '../graph/labels';
 import { TOPIC_COLORS } from '../theme';
 
+function radialTexture(draw: (g: CanvasRenderingContext2D) => void): CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  draw(c.getContext('2d')!);
+  const t = new CanvasTexture(c);
+  t.colorSpace = SRGBColorSpace;
+  return t;
+}
+
+const glow = (): CanvasTexture =>
+  radialTexture((g) => {
+    const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    grd.addColorStop(0, 'rgba(255,255,255,0.9)');
+    grd.addColorStop(0.45, 'rgba(255,255,255,0.45)');
+    grd.addColorStop(0.8, 'rgba(255,255,255,0.08)');
+    grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 128, 128);
+  });
+
+/** A bridge note's mark: a segmented HUD ring (four arcs with gaps), ticks outside and a thin inner circle. */
+const ring = (): CanvasTexture =>
+  radialTexture((g) => {
+    g.strokeStyle = 'rgba(255,209,102,1)';
+    g.shadowColor = 'rgba(255,209,102,1)';
+    g.shadowBlur = 6;
+    g.lineWidth = 7;
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2 + 0.18;
+      g.beginPath();
+      g.arc(64, 64, 48, a, a + Math.PI / 2 - 0.36);
+      g.stroke();
+    }
+    g.shadowBlur = 0;
+    g.lineWidth = 2.5;
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      const r0 = i % 6 === 0 ? 54 : 56;
+      g.beginPath();
+      g.moveTo(64 + Math.cos(a) * r0, 64 + Math.sin(a) * r0);
+      g.lineTo(64 + Math.cos(a) * 61, 64 + Math.sin(a) * 61);
+      g.stroke();
+    }
+    g.globalAlpha = 0.45;
+    g.lineWidth = 1.5;
+    g.beginPath();
+    g.arc(64, 64, 40, 0, Math.PI * 2);
+    g.stroke();
+  });
+
 interface Item {
   topic: Topic;
-  halo: Mesh<SphereGeometry, ShaderMaterial>;
+  halo: Sprite;
   label: Label;
   color: string;
   centre: Vector3;
@@ -44,8 +94,9 @@ const smooth = (x: number, a: number, b: number): number => {
 export class Territories {
   readonly group = new Group();
   private items: Item[] = [];
-  private rings: { id: string; gyro: Group; parts: Mesh<RingGeometry, ShaderMaterial>[] }[] = [];
-  private time = 0;
+  private rings: { id: string; sprite: Sprite }[] = [];
+  private readonly glowTex = glow();
+  private readonly ringTex = ring();
   private readonly leaders: LineSegments<BufferGeometry, LineBasicMaterial>;
   private sig = '';
   /** 0..1, eased towards `target` every frame */
@@ -72,24 +123,21 @@ export class Territories {
     if (sig === this.sig) return;
     this.sig = sig;
     for (const it of this.items) {
-      it.halo.geometry.dispose();
       it.halo.material.dispose();
       it.halo.removeFromParent();
       it.label.dispose();
     }
     for (const r of this.rings) {
-      for (const m of r.parts) {
-        m.geometry.dispose();
-        m.material.dispose();
-      }
-      r.gyro.removeFromParent();
+      r.sprite.material.dispose();
+      r.sprite.removeFromParent();
     }
     this.items = [];
     this.rings = [];
     topics.slice(0, TOPIC_COLORS.length).forEach((topic, i) => {
       const color = TOPIC_COLORS[i]!;
-      const halo = glowBubble(color);
+      const halo = new Sprite(new SpriteMaterial({ map: this.glowTex, color, transparent: true, depthWrite: false, blending: AdditiveBlending, opacity: 0 }));
       halo.renderOrder = -1;
+      halo.raycast = () => undefined;
       const label = new Label();
       label.set(topic.name, TOPIC_LABEL, color);
       label.sprite.center.set(0.5, 0.5);
@@ -98,23 +146,16 @@ export class Territories {
       this.items.push({ topic, halo, label, color, centre: new Vector3(), r: 1, alpha: 0 });
     });
     for (const b of bridges.slice(0, 12)) {
-      // two gold rings crossed at right angles (radius 1; the group is scaled to the star)
-      const gyro = new Group();
-      const a = hudRing({ inner: 0.86, outer: 1, color: '#ffd166', arcs: 4, gap: 0.3, sweep: 0.35 });
-      const c = hudRing({ inner: 0.7, outer: 0.76, color: '#ffd166', ticks: 36, sweep: -0.25 });
-      a.rotation.x = Math.PI / 2;
-      c.rotation.y = Math.PI / 2;
-      gyro.add(a, c);
-      gyro.rotation.z = Math.PI / 9;
-      for (const m of [a, c]) m.renderOrder = 6;
-      this.group.add(gyro);
-      this.rings.push({ id: b.id, gyro, parts: [a, c] });
+      const sprite = new Sprite(new SpriteMaterial({ map: this.ringTex, transparent: true, depthWrite: false, opacity: 0, blending: AdditiveBlending }));
+      sprite.renderOrder = 6;
+      sprite.raycast = () => undefined;
+      this.group.add(sprite);
+      this.rings.push({ id: b.id, sprite });
     }
   }
 
   update(dt: number, head: Vector3): void {
     this.shown += (this.target - this.shown) * Math.min(1, dt * 4);
-    this.time = (this.time + dt) % 1000;
     this.group.visible = this.shown > 0.01 && this.items.length > 0;
     if (!this.group.visible) return;
     const g = this.graph;
@@ -138,14 +179,13 @@ export class Territories {
       const d = pts.map((p) => p.distanceTo(it.centre)).sort((a, b) => a - b);
       it.r = Math.max(d[Math.floor(d.length * 0.85)] ?? 0, 0.06 / s) + 0.05 / s;
       const inside = smooth(headL.distanceTo(it.centre), it.r * 0.9, it.r * 1.7);
-      // with a note in focus, the territories it does not belong to step back with their stars
-      const mine = !g.selected || it.topic.members.includes(g.selected);
-      const a = this.shown * inside * (mine ? 1 : 0.3);
+      const a = this.shown * inside;
       it.alpha = a;
       it.halo.visible = it.label.sprite.visible = a > 0.01;
       it.halo.position.copy(it.centre);
-      it.halo.scale.setScalar(it.r * 1.15);
-      bubbleOpacity(it.halo, (this.passthrough ? 0.22 : 0.14) * a);
+      it.halo.scale.setScalar(it.r * 2.3);
+      it.halo.material.opacity = (this.passthrough ? 0.16 : 0.1) * a;
+      it.halo.material.blending = this.passthrough ? NormalBlending : AdditiveBlending;
       it.label.opacity = 0.95 * a;
       if (a > 0.01) shownItems.push(it);
     }
@@ -203,13 +243,11 @@ export class Territories {
     for (const r of this.rings) {
       const i = g.index.get(r.id);
       const p = i === undefined ? undefined : g.positions[i];
-      r.gyro.visible = !!p;
+      r.sprite.visible = !!p;
       if (!p || i === undefined) continue;
-      r.gyro.position.copy(p);
-      r.gyro.scale.setScalar(Math.max(g.radiusOf(i) * 1.8, 0.015 / s));
-      r.gyro.rotation.y = this.time * 0.5;
-      const o = 0.9 * this.shown * g.presenceOf(r.id);
-      for (const m of r.parts) tickRing(m, this.time, o);
+      r.sprite.position.copy(p);
+      r.sprite.scale.setScalar(Math.max(g.radiusOf(i) * 3.6, 0.03 / s));
+      r.sprite.material.opacity = 0.9 * this.shown;
     }
   }
 }
