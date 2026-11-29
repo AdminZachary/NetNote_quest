@@ -214,7 +214,13 @@ export abstract class Surface {
 
   /** Is this an XR press arriving while you are typing? (Mouse clicks always pass.) */
   static quiet(e: XRPointerEvent): boolean {
-    return performance.now() < Surface.quietUntil && !/mouse|pen|screen/i.test(e.pointerType);
+    // only a fingertip touching: a pinch aimed with the ray is meant, even right after typing
+    return performance.now() < Surface.quietUntil && !/mouse|pen|screen/i.test(e.pointerType) && isTouch(e);
+  }
+
+  /** The button being held down right now (pinched and not yet let go), if any. */
+  get pressedId(): string | null {
+    return this.pressed?.id ?? null;
   }
 
   /** While dragging (pointer captured) the uv is stale: use where the ray crosses the panel's plane. */

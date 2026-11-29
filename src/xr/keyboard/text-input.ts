@@ -57,6 +57,29 @@ export function backspaceAt(text: string, caret: number): { text: string; caret:
   return { text: h + text.slice(caret), caret: h.length };
 }
 
+/**
+ * What one write into the field changed: the text before it and after it are kept, `removed` chars went
+ * and `inserted` came in their place, ending at `caret` (where the cursor is after it).
+ */
+export function diffEdit(prev: string, next: string): { at: number; removed: number; inserted: number; caret: number } {
+  let p = 0;
+  const max = Math.min(prev.length, next.length);
+  while (p < max && prev[p] === next[p]) p++;
+  let q = 0;
+  while (q < max - p && prev[prev.length - 1 - q] === next[next.length - 1 - q]) q++;
+  return { at: p, removed: prev.length - p - q, inserted: next.length - p - q, caret: next.length - q };
+}
+
+/**
+ * Did the keyboard take the text we put in the field as its own (an edit of it), or start from nothing
+ * and write over it? A write that throws away most of a text is not an edit.
+ */
+export function overwrote(prev: string, next: string): boolean {
+  if (prev.length < 3) return false;
+  const d = diffEdit(prev, next);
+  return d.removed > 2 && next.length <= prev.length / 2;
+}
+
 /** Remove the word (and spaces) just before the cursor. */
 export function deleteWordBefore(text: string, caret: number): { text: string; caret: number } {
   const head = text.slice(0, caret).replace(/(\s*\S+|\s+)$/u, '');
@@ -119,6 +142,14 @@ export class TextInput {
   private line: HTMLInputElement;
   /** whichever of the two is in use */
   private field: HTMLTextAreaElement | HTMLInputElement;
+  /**
+   * Headset, the paragraph put in the keyboard: the field holds the whole text with the cursor in it, so
+   * the keyboard can edit (and Backspace) what was there before. Off when this keyboard turned out to
+   * start from nothing anyway (`fillWorks` false), then only what you type goes in, at the cursor.
+   */
+  private fill = false;
+  /** has the keyboard taken a filled-in text as its own (true), written over it (false), or not seen yet */
+  fillWorks: boolean | null = null;
   /** what the headset keyboard's own buffer held at its last write (without the mark) */
   private buffer = '';
   /** headset: the field was emptied with nothing typed (a Backspace, if it stays empty), since when */
@@ -183,6 +214,7 @@ export class TextInput {
         `input ${ie.inputType ?? ''} "${(ie.data ?? '').slice(0, 12)}" → "${show(el.value)}" sel ${el.selectionStart}-${el.selectionEnd} focus ${this.env.document.activeElement === el}`,
       );
       this.onTyped?.();
+      if (this.fill) return this.syncFill();
       if (this.segment) return this.sync();
       this.seen = el.value;
       const fixed = repairReplace(this.state.text, this.state.caret, el.value, ie.data ?? null);
@@ -257,7 +289,8 @@ export class TextInput {
     // handed over while the keyboard is no longer focused: it has been closed
     if (this.env.document.activeElement !== this.field) this.requested = false;
     this.onTyped?.();
-    this.sync(prev);
+    if (this.fill) this.syncFill(prev);
+    else this.sync(prev);
   }
 
   /** Headset: act on an emptied field once it has stayed empty for a moment (see sync). */
@@ -403,7 +436,15 @@ export class TextInput {
       // never holds the note, only what this keyboard session typed, spliced in at the cursor. It
       // starts out holding just the mark, so that a Backspace with nothing typed yet still changes
       // the field (the keyboard writes its empty buffer over the mark) and can be seen.
-      if (!this.segment || this.env.document.activeElement !== this.field) {
+      if (this.fillWorks !== false && !this.state.text.includes('\n')) {
+        // the paragraph goes into the keyboard, the cursor where it was: the keyboard edits it as its own
+        this.segment = null;
+        this.fill = true;
+        this.pendingBack = this.remarkAt = null;
+        this.field.value = this.state.text;
+        this.seen = this.state.text;
+      } else if (!this.segment || this.env.document.activeElement !== this.field) {
+        this.fill = false;
         this.segment = InsertSegment.at(this.state.text, this.state.caret);
         this.buffer = '';
         this.pendingBack = this.remarkAt = null;
@@ -416,6 +457,7 @@ export class TextInput {
         this.line.blur();
         this.field = this.area;
       }
+      this.fill = false;
       if (this.segment) {
         this.segment = null;
         this.field.value = this.state.text;
@@ -424,12 +466,14 @@ export class TextInput {
     }
     const focus = (): void => {
       this.field.focus({ preventScroll: true });
-      const c = this.segment ? this.field.value.length : this.state.caret;
+      const c = this.segment ? this.field.value.length : Math.min(this.state.caret, this.field.value.length);
       this.field.setSelectionRange(c, c);
     };
     focus();
     const s = this.env.session();
-    this.log(`show keyboard: focused ${this.env.document.activeElement === this.field}, system keyboard ${this.systemKeyboard}`);
+    this.log(
+      `show keyboard: focused ${this.env.document.activeElement === this.field}, system keyboard ${this.systemKeyboard}, ${this.fill ? `paragraph in it (${this.field.value.length} chars, cursor ${this.field.selectionStart})` : 'only what is typed'}`,
+    );
     if (s && this.env.document.activeElement !== this.field) {
       // focus from inside the session's own select event, as Meta's sample does (that is the user
       // gesture the browser wants before it shows the keyboard)
@@ -459,6 +503,52 @@ export class TextInput {
     this.emit();
   }
 
+  /**
+   * Headset, the paragraph in the keyboard: read its write as an edit of the text. If it wrote over the
+   * whole text instead (this keyboard starts from nothing), put the text back and from now on take
+   * only what is typed, at the cursor.
+   */
+  private syncFill(prev = this.seen): void {
+    const raw = this.field.value;
+    this.seen = raw;
+    if (raw === prev) return;
+    if (overwrote(prev, raw)) {
+      this.log(`the keyboard wrote over the paragraph ("${show(raw)}"): typing goes in at the cursor instead`);
+      this.fillWorks = false;
+      this.fill = false;
+      this.segment = InsertSegment.at(this.state.text, this.state.caret);
+      this.buffer = '';
+      // what it wrote is what it typed (empty: it is clearing the field before the next letter)
+      if (raw !== '') this.sync('');
+      else this.emit();
+      return;
+    }
+    if (this.fillWorks === null) this.log('the keyboard edits the paragraph as its own');
+    this.fillWorks = true;
+    const d = diffEdit(prev, raw);
+    this.state.text = raw;
+    // where the write ended is the cursor (the field's selection is not kept up to date by the keyboard)
+    this.state.caret = d.caret;
+    if (!this.multiline && raw.includes('\n')) {
+      const r = singleLine(raw, d.caret);
+      this.state.text = r.text;
+      this.state.caret = r.caret;
+      this.field.value = r.text;
+      this.seen = r.text;
+      this.emit();
+      if (r.submitted && !this.submitPending) queueMicrotask(() => this.active && !this.submitPending && this.onSubmit?.());
+      return;
+    }
+    this.emit();
+  }
+
+  /** Remove the character just before the cursor (the panel's ⌫: the system keyboard's own Backspace
+   * only takes back what it typed in this keyboard session, and tells the page nothing otherwise). */
+  backspace(): void {
+    const r = backspaceAt(this.state.text, this.state.caret);
+    this.setValue(r.text, r.caret);
+  }
+
   /** Remove the word just before the cursor. */
   deleteWord(): void {
     const r = deleteWordBefore(this.state.text, this.state.caret);
@@ -477,9 +567,11 @@ export class TextInput {
   /** Finish and return the text. */
   end(): string {
     if (!this.active) return '';
-    if (this.field.value !== this.seen || this.segment) this.sync();
-    const out = this.segment ? this.state.text : this.field.value;
+    if (this.fill) this.syncFill();
+    else if (this.field.value !== this.seen || this.segment) this.sync();
+    const out = this.segment || this.fill ? this.state.text : this.field.value;
     this.segment = null;
+    this.fill = false;
     this.requested = false;
     this.active = false;
     this.listener = null;

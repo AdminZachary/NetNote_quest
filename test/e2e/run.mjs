@@ -487,8 +487,53 @@ async function immersive(browser) {
   // Meta's documented behaviour: each time the system keyboard comes up it is a new editing session
   // whose every key writes its whole buffer over the field. Backspace with nothing typed in this
   // session still removes what was there before; the field is a one-line text input, as in Meta's sample.
+  // The paragraph is put into the keyboard, so that a keyboard that takes it as its own can edit (and
+  // Backspace) what was there before; one that writes over it instead is noticed on its first write,
+  // the text is put back, and from then on only what is typed goes in at the cursor.
+  const fill = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    a.input.fillWorks = null;
+    a.openComposer({ kind: 'new' }, 'Walking helps');
+    a.onComposer('type');
+    const f = a.input.field;
+    const filled = f.value;
+    const write = (v) => {
+      f.value = v;
+      f.dispatchEvent(new window.Event('input', { bubbles: true }));
+      return a.input.text;
+    };
+    const steps = [write('Walking help'), write('Walking hel'), write('Walking Xhel')];
+    const caret = a.input.caret;
+    const works = a.input.fillWorks;
+    a.cancelComposer();
+    // a keyboard starting from nothing: its first write throws the paragraph away
+    a.input.fillWorks = null;
+    a.openComposer({ kind: 'new' }, 'Walking helps');
+    a.onComposer('type');
+    const g = a.input.field;
+    const w2 = (v) => {
+      g.value = v;
+      g.dispatchEvent(new window.Event('input', { bubbles: true }));
+      return a.input.text;
+    };
+    const fallback = [w2(''), w2('!'), w2('! ok')];
+    const works2 = a.input.fillWorks;
+    a.cancelComposer();
+    return { filled, steps, caret, works, fallback, works2 };
+  });
+  check(
+    'headset keyboard: the paragraph goes into the keyboard and its Backspace edits it; a keyboard that writes over it falls back without losing a word',
+    fill.filled === 'Walking helps' &&
+      fill.steps.join('|') === 'Walking help|Walking hel|Walking Xhel' &&
+      fill.caret === 9 &&
+      fill.works === true &&
+      fill.fallback.join('|') === 'Walking helps|Walking helps!|Walking helps! ok' &&
+      fill.works2 === false,
+    JSON.stringify(fill),
+  );
   const back = await page.evaluate(async () => {
     const a = window.netnote.app;
+    a.input.fillWorks = false;
     a.openComposer({ kind: 'new' }, 'Walking helps');
     a.onComposer('type');
     const f = a.input.field;
@@ -523,12 +568,22 @@ async function immersive(browser) {
     write('');
     await wait(400);
     steps.push(a.input.text);
+    // the panel's own ⌫ (the system keyboard tells the page nothing when it has nothing of its own to
+    // delete): one character each, and typing goes on where it left off
+    a.onComposer('delete');
+    steps.push(a.input.text);
+    steps.push(write('x'));
+    a.onComposer('delete');
+    steps.push(a.input.text);
+    steps.push(write('xy'));
     a.cancelComposer();
     return { kind, steps };
   });
   check(
     'headset keyboard: Backspace removes old text even with nothing typed yet, typing goes in at the cursor and never deletes',
-    back.kind === 'INPUT:text' && back.steps.join('|') === 'Walking help|Walking hel|Walking hels|Walking hels!|Walking hels|Walking hel|Walking he',
+    back.kind === 'INPUT:text' &&
+      back.steps.join('|') ===
+        'Walking help|Walking hel|Walking hels|Walking hels!|Walking hels|Walking hel|Walking he|Walking h|Walking hx|Walking h|Walking hy',
     JSON.stringify(back),
   );
   // Every one-line field (Find, a new name, a wall's name, a link's reason): the headset keyboard
@@ -1064,8 +1119,13 @@ async function handsDirect(browser) {
       const d = window.IWER_DEVICE;
       const s = Math.SQRT1_2;
       const a = window.netnote.app;
-      // one app frame per position: wide apart, then together on the next frame (a quick clap)
-      for (const x of [0.2, 0.2, 0.02, 0.02]) {
+      // one app frame per position: wide apart, then together on the next frame (a quick clap), a
+      // little bounce apart, and together again (the second clap)
+      for (const x of [0.2, 0.2, 0.02, 0.02, 'pause', 0.08, 0.08, 0.02, 0.02]) {
+        if (x === 'pause') {
+          await new Promise((r) => setTimeout(r, 180));
+          continue;
+        }
         d.hands.left.position.set(-x, 1.25, -0.35);
         d.hands.right.position.set(x, 1.25, -0.35);
         d.hands.left.quaternion.set(0, 0, s, s);
@@ -1088,14 +1148,52 @@ async function handsDirect(browser) {
     return shown;
   };
   const clapTrace = [];
+  // this browser draws a frame every few hundred ms: give the second clap more time than a person needs
+  await page.evaluate(() => (window.netnote.app.clapper.gapMax = 4000));
   await page.evaluate(() => window.netnote.app.setGraphShown(false, false));
   await page.waitForTimeout(200);
   const hiddenNow = await page.evaluate(() => !window.netnote.app.graph.root.visible);
   const out = await clap();
   const away = await clap();
   if (!(await page.evaluate(() => window.netnote.app.graphShown))) await page.evaluate(() => window.netnote.app.setGraphShown(true, false));
+  // asleep (how the headset starts): two claps wake everything up, panels lighting up one after another
+  await page.evaluate(() => window.netnote.app.sleep());
+  await page.waitForTimeout(200);
+  const slept = await page.evaluate(() => ({ asleep: window.netnote.app.asleep, dock: window.netnote.app.dock.mesh.visible }));
+  await clap();
+  await page.waitForTimeout(2200);
+  const woke = await page.evaluate(() => ({
+    asleep: window.netnote.app.asleep,
+    dock: window.netnote.app.dock.mesh.visible,
+    graph: window.netnote.app.graphShown,
+  }));
   check(
-    'with the web put away, a clap brings it out and another puts it away',
+    'asleep it is dark; two claps wake the room up, the menu and the web of notes come out',
+    slept.asleep && !slept.dock && !woke.asleep && woke.dock && woke.graph,
+    JSON.stringify({ slept, woke }),
+  );
+  // a finger flicked at an open card blows it away into light and closes it
+  const flicked = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    a.select('Walking.md');
+    await new Promise((r) => setTimeout(r, 900));
+    const c = a.cards.find((x) => x.path === 'Walking.md');
+    const at = c.mesh.getWorldPosition(c.mesh.position.clone());
+    const from = at.clone().set(at.x + 0.1, at.y - 0.2, at.z + 0.5);
+    const dir = at.clone().sub(from).normalize();
+    const away = dir.clone().set(-dir.x, 0, -dir.z);
+    const miss = a.flickAway(from, away);
+    const hit = a.flickAway(from, dir);
+    const busy = a.shatter.busy;
+    return { miss, hit, busy, open: a.cards.some((x) => x.path === 'Walking.md') };
+  });
+  check(
+    'a finger flicked at an open card blows it into light and closes it (flicking elsewhere does nothing)',
+    flicked.miss === null && flicked.hit === 'Walking.md' && flicked.busy && !flicked.open,
+    JSON.stringify(flicked),
+  );
+  check(
+    'with the web put away, two claps bring it out and two more put it away',
     hiddenNow && out === true && away === false,
     JSON.stringify({ hiddenNow, out, away, clapTrace }),
   );

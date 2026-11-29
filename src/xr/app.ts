@@ -80,6 +80,10 @@ import { Territories } from './overview/territories';
 import { MiniMap, MINI_R } from './overview/minimap';
 import { InsightsPanel } from './ui/insights-panel';
 import { FIST_JOINTS, isFist } from './interaction/fist';
+import { CLAP_NEAR, CLAP_NEAR_PADS, ClapCounter } from './interaction/clap';
+import { FLICK_JOINTS, FlickDetector } from './interaction/flick';
+import { Shatter } from './motion/shatter';
+import { BootSequence, revealAt } from './motion/boot';
 import { findTable, findWall, type PlaneInfo, type TableSpot, type WallFit } from './mr/surfaces';
 import { INSIGHT_TABS, insightRows, pairKey, type InsightRow, type InsightTab } from '../app/insight-rows';
 import { FlowField, type FlowLink } from './motion/flows';
@@ -216,9 +220,25 @@ export class NetNoteApp {
   private readonly kbLog: { label: Label; text: string }[] = [];
   /** the web of notes is out (in the headset it starts put away, only the thinking wall is there) */
   graphShown = true;
-  private lastClap = -1e9;
-  /** recent distances between the hands (or controllers), to tell a clap */
-  private clapTrace: { t: number; d: number }[] = [];
+  /** ⌫ on the editor or writing panel held down: after a moment it keeps deleting */
+  private backHold = { since: 0, next: 0, repeated: false };
+  /** two claps in a row (hands or controllers) */
+  readonly clapper = new ClapCounter();
+  /** recent distances between the hands, to tell a clap (for the tests) */
+  get clapTrace(): { t: number; d: number }[] {
+    return this.clapper.trace;
+  }
+  private readonly flickers = { left: new FlickDetector(), right: new FlickDetector() };
+  /** panels flicked away break into light */
+  readonly shatter = new Shatter();
+  /** waking the room up */
+  readonly boot = new BootSequence();
+  /**
+   * The headset starts asleep: nothing but the dark (or your room) until you clap twice. What is
+   * kept dark, with whether it should be showing once it wakes, and when (s into the wake-up) it does.
+   */
+  asleep = false;
+  private sleepers = new Map<Object3D, { show: boolean; at: number }>();
   /** both hands pinching empty space and pulling: zoom the web, or spread the note in focus */
   private pull: { d0: number; scale0: number; spread0: number; mode: 'zoom' | 'spread' } | null = null;
   /** tests and screenshots: a ring held still at this place (world), instead of reading the hands */
@@ -329,7 +349,7 @@ export class NetNoteApp {
     this.rubber.raycast = () => undefined;
 
     const scene = world.scene;
-    scene.add(this.env.group, this.rubber, this.wall.group, this.materializer.group);
+    scene.add(this.env.group, this.rubber, this.wall.group, this.materializer.group, this.shatter.group, this.boot.group);
     this.register(this.catcher, false);
     this.register(this.graph.root, false);
     // only the floating menu bar answers a fingertip; every other panel is for the ray (they sit at
@@ -587,9 +607,10 @@ export class NetNoteApp {
 
   private onEnterSession(): void {
     this.input.end();
-    // the headset starts with only the thinking wall around you: a clap brings your notes out
-    // (?graph in the address keeps them out from the start, e.g. for tests and demos)
-    this.setGraphShown(/[?&]graph\b/.test(location.search), false);
+    // the headset starts asleep, dark: two claps wake everything up and bring your notes out
+    // (?graph in the address starts awake with them out, e.g. for tests and demos)
+    const awake = /[?&]graph\b/.test(location.search);
+    this.setGraphShown(awake, false);
     if (this.graphShown) {
       this.graph.playIntro();
       this.tour.clap = true;
@@ -598,6 +619,7 @@ export class NetNoteApp {
       this.readFov();
       this.recenter();
       this.startTour();
+      if (!awake) this.sleep();
     });
     const session = this.world.session;
     const blend = (session as (XRSession & { environmentBlendMode?: string }) | undefined)?.environmentBlendMode;
@@ -609,10 +631,13 @@ export class NetNoteApp {
     this.flows.setPassthrough(passthrough);
     this.sound.unlock();
     session?.addEventListener('selectstart', () => this.brain.active(performance.now()));
+    // asleep, a trigger (or a pinch) wakes the room up too, for one hand or controllers that cannot clap
+    session?.addEventListener('select', () => this.asleep && this.wake());
     setTimeout(() => this.brain.insightsReady(performance.now(), new Date().getHours()), 1500);
   }
 
   private onExitSession(): void {
+    this.wakeNow();
     this.setGraphShown(true, false);
     this.pull = null;
     this.room = { mixed: false, table: null, wall: null, searchUntil: 0, nextLook: 0 };
@@ -679,6 +704,7 @@ export class NetNoteApp {
     this.followLazily(eye, quat);
     this.animateCards(dt, reduced);
     this.materializer.update();
+    this.shatter.update();
     for (const s of [this.dock, this.tools, this.composer, this.editor, this.search, this.insightsPanel, this.wallBar, ...this.cards, ...this.tags]) {
       s.update();
       s.tickGlass(dt, reduced);
@@ -687,6 +713,7 @@ export class NetNoteApp {
     this.hint.update();
     this.hint.tick(dt);
     this.input.poll();
+    this.updateBackHold();
     this.updateKbLog();
     if (this.composer.mesh.visible) this.composer.tick(dt);
     if (this.editor.mesh.visible) this.editor.tick(dt);
@@ -723,6 +750,7 @@ export class NetNoteApp {
     this.hint.mesh.position.y = this.home.position.y + 0.36;
     if (this.immersive) this.hint.setController(!this.handsActive());
     faceTowards(this.hint.mesh, eye);
+    this.keepAsleep();
   }
 
   /** Re-anchor the shelf and dock when you have turned far away from them (lazy follow). */
@@ -1367,6 +1395,30 @@ export class NetNoteApp {
   }
 
   /** A pinch on the text: put the cursor where it landed, and bring up the keyboard. */
+  /** Holding ⌫ (the editor's or the writing panel's): one character, then after 0.45 s a steady run. */
+  private updateBackHold(): void {
+    const held = (this.editor.mesh.visible && this.editor.pressedId === 'back') || (this.composer.mesh.visible && this.composer.pressedId === 'delete');
+    const now = performance.now();
+    const h = this.backHold;
+    if (!held) {
+      // the click that ends a run must not delete one more (it is read on the same let-go)
+      if (h.since && h.repeated) setTimeout(() => (this.backHold.repeated = false), 0);
+      h.since = 0;
+      return;
+    }
+    if (!h.since) {
+      h.since = now;
+      h.next = now + 450;
+      h.repeated = false;
+      return;
+    }
+    if (now >= h.next) {
+      this.input.backspace();
+      h.repeated = true;
+      h.next = now + 75;
+    }
+  }
+
   private placeCaret(at: number | null): void {
     if (at !== null) this.input.setCaret(at);
     this.input.showKeyboard();
@@ -1392,6 +1444,9 @@ export class NetNoteApp {
         break;
       case 'next':
         choose(mode.index + 1);
+        break;
+      case 'back':
+        if (!this.backHold.repeated) this.input.backspace();
         break;
       case 'word':
         this.input.deleteWord();
@@ -1454,7 +1509,9 @@ export class NetNoteApp {
 
   private onComposer(id: string): void {
     if (id === 'type') this.placeCaret(this.composer.caretAtPoint(this.composer.lastPoint));
-    else if (id === 'delete') this.input.deleteWord();
+    else if (id === 'delete') {
+      if (!this.backHold.repeated) this.input.backspace();
+    } else if (id === 'word') this.input.deleteWord();
     else if (id === 'save') void this.saveComposer();
     else if (id === 'cancel') {
       if (this.writeMode?.kind === 'reason') void this.saveComposer(true);
@@ -1975,7 +2032,8 @@ export class NetNoteApp {
     this.updateFists(eye);
     this.updateMapHold();
     this.updatePull(eye);
-    this.updateClap(eye);
+    this.updateClap();
+    this.updateFlicks();
     // palm away and not held: the map goes (a short grace so a wobble of the wrist does not flicker it);
     // while both hands pinch it stays whatever the palm does, and goes soon after you let go
     if (palmUp) this.mapLinger = 0.4;
@@ -2103,14 +2161,13 @@ export class NetNoteApp {
   }
 
   /**
-   * A clap: both hands (or both controllers) coming together fast from well apart, not pinching.
-   * It brings the web of notes out, and a second clap puts it away.
+   * Two claps: both hands (or both controllers) coming together fast from apart, twice in a row, not
+   * pinching. They wake the room up; after that they bring the web of notes out, and put it away.
    */
-  private updateClap(eye: Vector3): void {
+  private updateClap(): void {
     if (!this.immersive) return;
-    const now = performance.now();
     let d: number | null = null;
-    let near = 0.08;
+    let near = CLAP_NEAR;
     const l = this.joints('left', ['middle-finger-metacarpal']);
     const r = this.joints('right', ['middle-finger-metacarpal']);
     if (l && r) d = l[0]!.distanceTo(r[0]!);
@@ -2119,24 +2176,139 @@ export class NetNoteApp {
       const hasPads = [...(this.world.session?.inputSources ?? [])].filter((s) => !s.hand).length === 2;
       if (hasPads && grips?.left && grips.right) {
         d = grips.left.getWorldPosition(new Vector3()).distanceTo(grips.right.getWorldPosition(new Vector3()));
-        near = 0.12;
+        near = CLAP_NEAR_PADS;
       }
     }
-    if (d === null) {
-      this.clapTrace = [];
-      return;
-    }
-    this.clapTrace.push({ t: now, d });
-    while (this.clapTrace.length && now - this.clapTrace[0]!.t > 450) this.clapTrace.shift();
     // a pinch is not a clap (pulling a note's context closed brings the hands together too)
-    if (this.pinches.left.on || this.pinches.right.on || this.pull) return;
-    if (d > near || now - this.lastClap < 900) return;
-    const widest = Math.max(...this.clapTrace.map((p) => p.d));
-    if (widest < 0.2) return;
-    this.lastClap = now;
-    this.clapTrace = [];
-    this.setGraphShown(!this.graphShown);
-    void eye;
+    const blocked = this.pinches.left.on || this.pinches.right.on || !!this.pull;
+    const clap = this.clapper.feed(performance.now(), d, near, blocked);
+    // asleep, the first clap is heard (a soft tick), so you know to clap once more
+    if (clap === 'single' && this.asleep) this.sound.play('select', this.headPose().pos, null);
+    if (clap !== 'double') return;
+    if (this.asleep) this.wake();
+    else this.setGraphShown(!this.graphShown);
+  }
+
+  /** Everything that sleeps until the claps, with its size for the outline that lights it up. */
+  private sleepList(): { obj: Object3D; w: number; h: number }[] {
+    const list: { obj: Object3D; w: number; h: number }[] = [];
+    for (const s of [this.dock, this.tools, ...this.cards, ...this.tags])
+      list.push({ obj: s.mesh, w: s.widthM * s.mesh.scale.x, h: s.heightM * s.mesh.scale.y });
+    list.push({ obj: this.wall.group, w: 0, h: 0 }, { obj: this.companion.group, w: 0, h: 0 }, { obj: this.env.group, w: 0, h: 0 });
+    return list;
+  }
+
+  /** Go dark: only the guide stays, asking for two claps. */
+  sleep(): void {
+    if (!this.immersive) return;
+    this.asleep = true;
+    this.boot.clear();
+    this.sleepers.clear();
+    for (const { obj } of this.sleepList()) {
+      this.sleepers.set(obj, { show: obj.visible, at: Infinity });
+      obj.visible = false;
+    }
+    this.hint.show(t().wakeHint, '', 'clap');
+  }
+
+  /** Two claps (or a trigger while asleep): the ring of light runs out and everything lights up. */
+  wake(): void {
+    if (!this.asleep) return;
+    this.asleep = false;
+    const { pos: eye, quat } = this.headPose();
+    const yaw = yawOf(quat);
+    const reduced = reduceMotion();
+    if (!reduced) this.boot.start(eye);
+    for (const { obj, w, h } of this.sleepList()) {
+      const st = this.sleepers.get(obj) ?? { show: obj.visible, at: 0 };
+      const p = obj.getWorldPosition(new Vector3());
+      const az = (angleDiff(Math.atan2(-(p.x - eye.x), -(p.z - eye.z)), yaw) * 180) / Math.PI;
+      st.at = reduced || obj === this.env.group ? 0 : revealAt(p.distanceTo(eye), az);
+      this.sleepers.set(obj, st);
+      if (!reduced && w > 0 && st.show) this.boot.flash(obj, w / obj.scale.x, h / obj.scale.y, st.at);
+    }
+    this.sound.play('whoosh', eye, this.world.session);
+    // the web of notes condenses out as the ring passes
+    setTimeout(() => this.immersive && !this.asleep && this.setGraphShown(true), reduced ? 0 : 450);
+    this.nextTourHint();
+  }
+
+  /** Back to normal at once (leaving the headset). */
+  private wakeNow(): void {
+    this.asleep = false;
+    for (const [obj, st] of this.sleepers) obj.visible = st.show;
+    this.sleepers.clear();
+    this.boot.clear();
+  }
+
+  /** Every frame: keep what still sleeps dark (the code that shows things may have shown it). */
+  private keepAsleep(): void {
+    this.boot.update();
+    if (!this.sleepers.size) return;
+    const t = this.asleep ? -1 : this.boot.age;
+    for (const [obj, st] of [...this.sleepers]) {
+      if (obj.visible) st.show = true; // something showed it meanwhile
+      if (!this.asleep && t >= st.at) {
+        obj.visible = st.show;
+        this.sleepers.delete(obj);
+      } else obj.visible = false;
+    }
+  }
+
+  /** A flick of a finger at an open panel blows it away. */
+  private updateFlicks(): void {
+    if (!this.immersive || this.asleep) return;
+    const now = performance.now();
+    for (const h of ['left', 'right'] as const) {
+      const f = this.flickers[h].feed(now, this.joints(h, [...FLICK_JOINTS]));
+      if (f) this.flickAway(f.at, f.dir);
+    }
+  }
+
+  /**
+   * The panel a flick from `from` along `dir` is aimed at, if any: a note card (not one on the wall),
+   * Find or the insights. The editor and the writing panel are not (what you typed would be lost).
+   */
+  private flickTarget(from: Vector3, dir: Vector3): { surface: Surface; close: () => void; hit: Vector3 } | null {
+    const list: { surface: Surface; close: () => void }[] = [];
+    for (const c of this.cards) if (!this.onWall.has(c)) list.push({ surface: c, close: () => this.closeCard(c) });
+    list.push({ surface: this.search, close: () => this.onSearch('close', undefined) });
+    list.push({ surface: this.insightsPanel, close: () => this.closeInsights() });
+    const d = dir.clone().normalize();
+    let best: { surface: Surface; close: () => void; hit: Vector3 } | null = null;
+    let bestAngle = Infinity;
+    for (const it of list) {
+      const m = it.surface.mesh;
+      if (!m.visible) continue;
+      const c = m.getWorldPosition(new Vector3());
+      const to = c.clone().sub(from);
+      const dist = to.length();
+      if (dist > 4 || dist < 0.05) continue;
+      const angle = to.normalize().angleTo(d);
+      const half = Math.hypot(it.surface.widthM * m.scale.x, it.surface.heightM * m.scale.y) / 2;
+      const allow = Math.max((20 * Math.PI) / 180, Math.atan(half / dist) + (8 * Math.PI) / 180);
+      if (angle > allow || angle >= bestAngle) continue;
+      bestAngle = angle;
+      // where the flick meets the panel's plane (its centre if it runs parallel)
+      const n = new Vector3(0, 0, 1).applyQuaternion(m.getWorldQuaternion(new Quaternion()));
+      const den = n.dot(d);
+      const k = Math.abs(den) > 1e-3 ? n.dot(c.clone().sub(from)) / den : -1;
+      best = { ...it, hit: k > 0 ? from.clone().addScaledVector(d, k) : c };
+    }
+    return best;
+  }
+
+  /** Blow away the panel a flick is aimed at; returns which one (for the tests), or null. */
+  flickAway(from: Vector3, dir: Vector3): string | null {
+    const target = this.flickTarget(from, dir);
+    if (!target) return null;
+    const s = target.surface;
+    if (!reduceMotion()) this.shatter.burst(s.mesh, s.widthM * s.mesh.scale.x, s.heightM * s.mesh.scale.y, s.canvas, dir, target.hit);
+    this.sound.play('whoosh', s.mesh.getWorldPosition(new Vector3()), this.world.session);
+    // gone at once (so a closing card does not also stream back into its star)
+    s.mesh.visible = false;
+    target.close();
+    return s === this.search ? 'search' : s === this.insightsPanel ? 'insights' : ((s as NoteCard).path ?? 'card');
   }
 
   /**
@@ -2644,6 +2816,7 @@ export class NetNoteApp {
     ];
     const i = order.findIndex(([k]) => !this.tour[k]);
     if (!this.immersive) this.hint.show('');
+    else if (this.asleep) this.hint.show(tr.wakeHint, '', 'clap');
     else if (i >= 0) this.hint.show(order[i]![1], `${i + 1}/${order.length}`, order[i]![2]);
     else if (this.tourFinishedAt && performance.now() - this.tourFinishedAt < 5000) this.hint.show(tr.xrTourDone);
     else this.hint.show('');
