@@ -2933,6 +2933,7 @@ export class NetNoteApp {
     const scale = g.root.getWorldScale(tmp).x || 1;
     const halfH = this.immersive ? 1000 : this.world.renderer.domElement.height / 2;
     this.flows.update(dt, scale, halfH, reduced);
+    g.reticle.halfH = halfH;
   }
 
   /** A thread from each shelf card's left edge to its star. */
