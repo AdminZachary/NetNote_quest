@@ -31,7 +31,7 @@ async function launch() {
   }
 }
 
-async function ready(page, url = URL_ + '?notour') {
+async function ready(page, url = URL_ + '?notour&graph') {
   await page.goto(url, { waitUntil: 'load' });
   await page.waitForFunction(() => window.netnote?.library.vault, null, { timeout: 60000 });
   await page.waitForTimeout(1200);
@@ -300,7 +300,7 @@ async function immersive(browser) {
   check('pinching a star opens its card (hands)', (await state(page)).cards[0] === 'Memory.md');
   await page.waitForTimeout(300);
   const guide = await page.evaluate(() => ({ step: window.netnote.app.hint.step, text: window.netnote.app.hint.text }));
-  check('the headset guide moves on to the next feature (the map in your hand)', guide.step === '2/7' && /palm/i.test(guide.text), JSON.stringify(guide));
+  check('the headset guide moves on to the next feature (the map in your hand)', guide.step === '3/8' && /palm/i.test(guide.text), JSON.stringify(guide));
   await page.waitForFunction(() => !window.netnote.app.turn, null, { timeout: 5000 }); // the graph has turned it to you
 
   // the card arrives out of its star: it grows from the star, its glass fills in, then it settles
@@ -1041,6 +1041,103 @@ async function handsDirect(browser) {
     !!toss && toss.quick && !toss.slow && !toss.towardsYou,
     JSON.stringify(toss),
   );
+  // a clap brings the web out (and puts it away); the hands come together fast from well apart
+  const clap = async () => {
+    for (const x of [0.2, 0.2, 0.14, 0.08, 0.02, 0.02]) {
+      await page.evaluate((x) => {
+        const d = window.IWER_DEVICE;
+        const s = Math.SQRT1_2;
+        d.hands.left.position.set(-x, 1.25, -0.35);
+        d.hands.right.position.set(x, 1.25, -0.35);
+        d.hands.left.quaternion.set(0, 0, s, s);
+        d.hands.right.quaternion.set(0, 0, -s, s);
+        d.hands.left.updatePinchValue(0);
+        d.hands.right.updatePinchValue(0);
+      }, x);
+      await page.waitForTimeout(45);
+    }
+    await page.waitForTimeout(150);
+    const shown = await page.evaluate(() => window.netnote.app.graphShown);
+    clapTrace.push(await page.evaluate(() => window.netnote.app.clapTrace.map((p) => +p.d.toFixed(3)).join(',')));
+    await page.evaluate(() => {
+      const d = window.IWER_DEVICE;
+      d.hands.left.position.set(-0.3, 1.0, -0.2);
+      d.hands.right.position.set(0.3, 1.0, -0.2);
+    });
+    await page.waitForTimeout(1000);
+    return shown;
+  };
+  const clapTrace = [];
+  await page.evaluate(() => window.netnote.app.setGraphShown(false, false));
+  await page.waitForTimeout(200);
+  const hiddenNow = await page.evaluate(() => !window.netnote.app.graph.root.visible);
+  const out = await clap();
+  const away = await clap();
+  if (!(await page.evaluate(() => window.netnote.app.graphShown))) await page.evaluate(() => window.netnote.app.setGraphShown(true, false));
+  check(
+    'with the web put away, a clap brings it out and another puts it away',
+    hiddenNow && out === true && away === false,
+    JSON.stringify({ hiddenNow, out, away, clapTrace }),
+  );
+
+  // both hands pinch empty space and pull apart: zoom with nothing selected, spread a selected note's context
+  const pull = async (from, to) => {
+    await page.evaluate((x) => {
+      const d = window.IWER_DEVICE;
+      const s = Math.SQRT1_2;
+      // pointing down at the floor, so neither ray lands on a star or a panel
+      for (const [h, sx] of [
+        [d.hands.left, -1],
+        [d.hands.right, 1],
+      ]) {
+        h.position.set(sx * x, 1.15, -0.3);
+        h.quaternion.set(-s, 0, 0, s);
+        h.updatePinchValue(0);
+      }
+    }, from);
+    await page.waitForTimeout(200);
+    await page.evaluate(() => {
+      window.IWER_DEVICE.hands.left.updatePinchValue(1);
+      window.IWER_DEVICE.hands.right.updatePinchValue(1);
+    });
+    await page.waitForTimeout(150);
+    for (let k = 1; k <= 8; k++) {
+      await page.evaluate(
+        (x) => {
+          const d = window.IWER_DEVICE;
+          d.hands.left.position.x = -x;
+          d.hands.right.position.x = x;
+        },
+        from + ((to - from) * k) / 8,
+      );
+      await page.waitForTimeout(60);
+    }
+    await page.waitForTimeout(500);
+    const r = await page.evaluate(() => {
+      const a = window.netnote.app;
+      return { pulling: !!a.pull, mode: a.pull?.mode ?? null, readout: a.pullReadout.sprite.visible, spread: a.graph.spread, scale: a.graph.root.scale.x };
+    });
+    await page.evaluate(() => {
+      window.IWER_DEVICE.hands.left.updatePinchValue(0);
+      window.IWER_DEVICE.hands.right.updatePinchValue(0);
+    });
+    await page.waitForTimeout(300);
+    return r;
+  };
+  await page.evaluate(() => window.netnote.app.graph.setSelected(null));
+  const s0 = await page.evaluate(() => window.netnote.app.graph.root.scale.x);
+  const z = await pull(0.08, 0.16);
+  check(
+    'pulling both hands apart over empty space zooms the web, with a readout between the hands',
+    z.mode === 'zoom' && z.readout && z.scale > s0 * 1.4,
+    JSON.stringify({ ...z, s0 }),
+  );
+  await page.evaluate(() => window.netnote.app.graph.setSelected('Memory.md'));
+  const sp = await pull(0.08, 0.16);
+  check('with a note selected, the same pull spreads its context open instead', sp.mode === 'spread' && sp.spread > 1.5, JSON.stringify(sp));
+  const back = await pull(0.16, 0.08);
+  check('pushing the hands together closes it again', back.spread < 1.2, JSON.stringify(back));
+  await page.evaluate(() => window.netnote.app.graph.setSelected(null));
   check('Backspace on it removes text that was already there', kb.afterBack === 'Walking clears the head.', kb.afterBack);
   check(
     'keys type at the cursor at once (shift for one capital)',

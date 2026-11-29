@@ -91,6 +91,8 @@ import { focusPair, LENS_REACH, LensGesture, lensView, RING_JOINTS, ringFromJoin
 import { HiddenLinks, LensRim, MAX_PAIRS } from './graph/hidden-links';
 import { Label, type LabelStyle } from './graph/labels';
 
+/** the zoom / spread readout between your hands */
+const PULL_LABEL: LabelStyle = { px: 44, weight: 600, color: '#5ff2ff', pill: 'rgba(2,16,22,0.72)', maxWidth: 600 };
 /** the reason under the lens: why the pair you look at probably belongs together */
 const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: COLORS.gold, pill: 'rgba(5,8,18,0.62)', maxWidth: 980 };
 import { Companion } from './companion/companion';
@@ -212,6 +214,16 @@ export class NetNoteApp {
   readonly hiddenLinks = new HiddenLinks();
   private readonly lensRim = new LensRim();
   private readonly lensCaption = new Label();
+  /** the zoom / spread readout floating between your hands while you pull them apart */
+  private readonly pullReadout = new Label();
+  /** the web of notes is out (in the headset it starts put away, only the thinking wall is there) */
+  graphShown = true;
+  private lastClap = -1e9;
+  /** recent distances between the hands (or controllers), to tell a clap */
+  private clapTrace: { t: number; d: number }[] = [];
+  /** both hands pinching empty space and pulling: zoom the web, or spread the note in focus */
+  private pull: { d0: number; scale0: number; spread0: number; mode: 'zoom' | 'spread' } | null = null;
+  private pinchSince = { left: 0, right: 0 };
   /** tests and screenshots: a ring held still at this place (world), instead of reading the hands */
   lensOverride: { centre: Vector3; radius: number } | null = null;
   /** a ring is forming near your face (not yet confirmed): a pinch then must not pull a card out */
@@ -270,7 +282,7 @@ export class NetNoteApp {
   private writeMode: WriteMode | null = null;
   private pinned = new Set<string>();
   private moved = new Set<NoteCard>();
-  private tour = { read: false, map: false, move: false, connect: false, wall: false, insights: false, menu: false };
+  private tour = { clap: false, read: false, map: false, move: false, connect: false, wall: false, insights: false, menu: false };
   private tourFinishedAt = 0;
   private immersive = false;
   /** mixed reality: real surfaces found by scene understanding */
@@ -344,6 +356,10 @@ export class NetNoteApp {
     this.lensCaption.sprite.center.set(0.5, 1);
     this.lensCaption.sprite.renderOrder = 5; // like the star names: a panel in front still covers it
     this.lensCaption.sprite.visible = false;
+    scene.add(this.pullReadout.sprite);
+    this.pullReadout.sprite.center.set(0.5, 0);
+    this.pullReadout.sprite.renderOrder = 6;
+    this.pullReadout.sprite.visible = false;
     scene.add(this.tethers.lines);
     this.register(this.tools.mesh, true); // the More row belongs to the menu bar
     this.register(this.editor.mesh, false);
@@ -517,7 +533,13 @@ export class NetNoteApp {
 
   private onEnterSession(): void {
     this.input.end();
-    this.graph.playIntro();
+    // the headset starts with only the thinking wall around you: a clap brings your notes out
+    // (?graph in the address keeps them out from the start, e.g. for tests and demos)
+    this.setGraphShown(/[?&]graph\b/.test(location.search), false);
+    if (this.graphShown) {
+      this.graph.playIntro();
+      this.tour.clap = true;
+    }
     requestAnimationFrame(() => {
       this.readFov();
       this.recenter();
@@ -537,6 +559,8 @@ export class NetNoteApp {
   }
 
   private onExitSession(): void {
+    this.setGraphShown(true, false);
+    this.pull = null;
     this.room = { mixed: false, table: null, wall: null, searchUntil: 0, nextLook: 0 };
     this.wall.setRadius(WALL_R);
     this.input.end();
@@ -1975,6 +1999,8 @@ export class NetNoteApp {
       if (palm) this.sound.play(palmUp ? 'open' : 'close', palm.centre, null);
     }
     this.updateMapHold();
+    this.updatePull(eye);
+    this.updateClap(eye);
     // palm away and not held: the map goes (a short grace so a wobble of the wrist does not flicker it);
     // while both hands pinch it stays whatever the palm does, and goes soon after you let go
     if (palmUp) this.mapLinger = 0.4;
@@ -1982,7 +2008,7 @@ export class NetNoteApp {
     else this.mapLinger = Math.max(0, this.mapLinger - dt);
     const onHand = palmUp || !!this.mapHold || this.mapLinger > 0;
     if (this.minimap.visible) this.tourDone('map');
-    this.minimap.target = onHand || this.mapPinned ? 1 : 0;
+    this.minimap.target = (onHand || this.mapPinned) && this.graphShown ? 1 : 0;
     const baseAt: Vector3 | null = null;
     const left = this.immersive && !palm ? this.leftHand() : null;
     if (onHand && palm) {
@@ -2076,6 +2102,130 @@ export class NetNoteApp {
    * changing their distance zooms it, about its centre. Rotation follows the hands one to one; zoom
    * is the ratio of hand distances, so it feels like stretching the map itself.
    */
+  /** Bring the web of notes out (with its point cloud condensing) or put it away. */
+  setGraphShown(on: boolean, animate = true): void {
+    if (on === this.graphShown && this.graph.root.visible === on) return;
+    this.graphShown = on;
+    this.graph.root.visible = on;
+    if (!on) {
+      this.pull = null;
+      this.connect = null;
+      this.rubber.visible = false;
+      this.manip.cancel();
+    }
+    if (on && animate && !reduceMotion()) this.graph.playIntro();
+    if (animate) {
+      const at = this.graphCentreWorld();
+      this.sound.play(on ? 'whoosh' : 'close', at, this.world.session);
+    }
+    if (on) this.tourDone('clap');
+  }
+
+  /**
+   * A clap: both hands (or both controllers) coming together fast from well apart, not pinching.
+   * It brings the web of notes out, and a second clap puts it away.
+   */
+  private updateClap(eye: Vector3): void {
+    if (!this.immersive) return;
+    const now = performance.now();
+    let d: number | null = null;
+    let near = 0.08;
+    const l = this.joints('left', ['middle-finger-metacarpal']);
+    const r = this.joints('right', ['middle-finger-metacarpal']);
+    if (l && r) d = l[0]!.distanceTo(r[0]!);
+    else {
+      const grips = (this.world as unknown as { player?: { gripSpaces?: Record<string, Object3D | undefined> } }).player?.gripSpaces;
+      const hasPads = [...(this.world.session?.inputSources ?? [])].filter((s) => !s.hand).length === 2;
+      if (hasPads && grips?.left && grips.right) {
+        d = grips.left.getWorldPosition(new Vector3()).distanceTo(grips.right.getWorldPosition(new Vector3()));
+        near = 0.12;
+      }
+    }
+    if (d === null) {
+      this.clapTrace = [];
+      return;
+    }
+    this.clapTrace.push({ t: now, d });
+    while (this.clapTrace.length && now - this.clapTrace[0]!.t > 450) this.clapTrace.shift();
+    // a pinch is not a clap (pulling a note's context closed brings the hands together too)
+    if (this.pinches.left.on || this.pinches.right.on || this.pull) return;
+    if (d > near || now - this.lastClap < 900) return;
+    const widest = Math.max(...this.clapTrace.map((p) => p.d));
+    if (widest < 0.2) return;
+    this.lastClap = now;
+    this.clapTrace = [];
+    this.setGraphShown(!this.graphShown);
+    void eye;
+  }
+
+  /**
+   * Both hands pinch empty space at about the same moment and pull apart (or together). With nothing
+   * selected that zooms the whole web about its centre; with a note in focus it spreads that note's
+   * context open instead (and pushing the hands together closes it again). A readout between the
+   * hands shows how far. The response is damped a little, so the web never jumps under your hands.
+   */
+  private updatePull(eye: Vector3): void {
+    const { left: l, right: r } = this.pinches;
+    const both = this.immersive && this.graphShown && l.on && r.on && !l.grab && !r.grab;
+    if (!both || this.mapHold || this.connect || this.panelDrag || this.manip.active || this.lens.active || this.writing) {
+      if (this.pull) {
+        this.pull = null;
+        this.sound.play('release', l.at.clone().lerp(r.at, 0.5), null);
+      }
+      this.pullReadout.sprite.visible = false;
+      return;
+    }
+    const d = l.at.distanceTo(r.at);
+    if (!this.pull) {
+      // both pinches began together (within half a second) and neither landed on a panel
+      if (Math.abs(this.pinchSince.left - this.pinchSince.right) > 500) return;
+      if (performance.now() - Math.max(this.pinchSince.left, this.pinchSince.right) > 400) return;
+      if (
+        [this.dock, this.tools, this.composer, this.editor, this.search, this.insightsPanel, this.keyboard, ...this.cards].some(
+          (p) => p.mesh.visible && p.pointed,
+        )
+      )
+        return;
+      this.pull = {
+        d0: Math.max(0.05, d),
+        scale0: this.graph.root.scale.x,
+        spread0: this.graph.spread,
+        mode: this.graph.selected ? 'spread' : 'zoom',
+      };
+      this.turn = null;
+      this.glide = null;
+      this.sound.play('grab', l.at.clone().lerp(r.at, 0.5), null);
+      this.tourDone('move');
+    }
+    const p = this.pull;
+    const ratio = d / p.d0;
+    let label: string;
+    if (p.mode === 'spread') {
+      this.graph.spreadTarget = Math.max(1, Math.min(4, p.spread0 * Math.pow(ratio, 1.3)));
+      label = `${t().spread} ×${this.graph.spreadTarget.toFixed(1)}`;
+    } else {
+      // damped: the web eases towards where your hands say, a third of the way each frame
+      const want = Math.max(this.manip.minScale, Math.min(this.manip.maxScale, p.scale0 * Math.pow(ratio, 0.9)));
+      const root = this.graph.root;
+      const next = root.scale.x + (want - root.scale.x) * 0.3;
+      const pivot = this.graphCentreWorld();
+      root.position
+        .sub(pivot)
+        .multiplyScalar(next / root.scale.x)
+        .add(pivot);
+      root.scale.setScalar(next);
+      root.updateMatrixWorld();
+      label = `${t().zoom} ×${(next / p.scale0).toFixed(2)}`;
+    }
+    const mid = l.at.clone().lerp(r.at, 0.5);
+    const ro = this.pullReadout;
+    ro.set(label, PULL_LABEL);
+    ro.sprite.position.copy(mid).add(new Vector3(0, 0.05, 0));
+    ro.setHeight(Math.max(0.3, mid.distanceTo(eye)) * Math.tan((1.4 * Math.PI) / 180), 1);
+    ro.opacity = 1;
+    ro.sprite.visible = true;
+  }
+
   private updateMapHold(): void {
     const reach = 0.45; // both hands pinching anywhere near the map work it
     const centre = this.minimap.group.position;
@@ -2089,6 +2239,7 @@ export class NetNoteApp {
       const gap = j[0]!.distanceTo(j[1]!);
       const was = st.on;
       st.on = was ? gap < 0.035 : gap < 0.018; // hysteresis, so a held pinch does not flicker
+      if (st.on && !was) this.pinchSince[h] = performance.now();
       st.at.copy(j[0]!).lerp(j[1]!, 0.5);
       if (st.on && !was) st.grab = this.minimap.visible && st.at.distanceTo(centre) < reach;
       if (!st.on) st.grab = false;
@@ -2477,6 +2628,7 @@ export class NetNoteApp {
     const tr = t();
     // each step shows the movement itself (hand or controller), not only words
     const order: [keyof NetNoteApp['tour'], string, Gesture][] = [
+      ['clap', tr.tipClap, 'clap'],
       ['read', tr.tipPinch, 'pinch'],
       ['map', tr.xrTourMap, 'palm'],
       ['move', tr.tipMapHold, 'twohand'],
@@ -2744,6 +2896,7 @@ export class NetNoteApp {
     const specs: TetherSpec[] = [];
     const dim = this.writing ? 0.35 : 1;
     for (const c of this.cards) {
+      if (!this.graphShown) break; // the web is put away: no threads to it
       if (!c.path || !c.mesh.visible || this.onWall.has(c) || !this.graph.isBorn(c.path)) continue;
       const to = this.graph.worldPos(c.path);
       if (!to) continue;

@@ -105,6 +105,50 @@ export class GraphView {
   /** time machine: notes not yet born are hidden; each grows in over ~0.3 s */
   private born: Set<string> | null = null;
   private growth = new Float32Array(0);
+  /**
+   * Spreading the note in focus open (pull your hands apart while a note is selected): its neighbours
+   * move out from it along their links and everything else moves further out still, faded, so the
+   * note's own context opens up around it. 1 = the layout as it is; eased towards `spreadTarget`.
+   */
+  spreadTarget = 1;
+  private spreadNow = 1;
+  private basePos: Vector3[] | null = null;
+
+  get spread(): number {
+    return this.spreadNow;
+  }
+
+  /** Put every star back where the layout has it (instantly). */
+  private unspread(): void {
+    if (this.basePos && this.basePos.length === this.positions.length) this.basePos.forEach((b, i) => this.positions[i]!.copy(b));
+    this.basePos = null;
+    this.spreadNow = this.spreadTarget = 1;
+  }
+
+  private stepSpread(dt: number): void {
+    const fi = this.selected ? this.index.get(this.selected) : undefined;
+    if (fi === undefined) this.spreadTarget = 1;
+    const want = fi === undefined ? 1 : this.spreadTarget;
+    if (want === 1 && this.spreadNow === 1 && !this.basePos) return;
+    const k = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 8);
+    let next = this.spreadNow + (want - this.spreadNow) * k;
+    if (Math.abs(want - next) < 0.002) next = want;
+    this.spreadNow = next;
+    if (!this.basePos) this.basePos = this.positions.map((p) => p.clone());
+    if (fi === undefined || next === 1) {
+      this.unspread();
+      return;
+    }
+    const c = this.basePos[fi]!;
+    const near = this.neighboursOf(this.selected!);
+    for (let i = 0; i < this.positions.length; i++) {
+      const b = this.basePos[i]!;
+      if (i === fi) continue;
+      const f = near.has(this.nodes[i]!.id) ? next : 1 + (next - 1) * 1.6;
+      this.positions[i]!.copy(c).addScaledVector(b.clone().sub(c), f);
+    }
+  }
+
   /** how present each star is (1 = fully, FADED = stepped back while another note is in focus), eased */
   private presence = new Float32Array(0);
   /** the radius each star is drawn at this frame (layout units) */
@@ -254,6 +298,7 @@ export class GraphView {
     this.nodes = graph.nodes;
     this.index.clear();
     this.nodes.forEach((n, i) => this.index.set(n.id, i));
+    this.unspread();
     this.positions = this.nodes.map((n) => {
       const p = positions.get(n.id);
       return new Vector3(p?.x ?? 0, p?.y ?? 0, p?.z ?? 0);
@@ -383,6 +428,7 @@ export class GraphView {
 
   setSelected(id: string | null): void {
     if (id !== this.selected) {
+      this.unspread();
       this.selected = id;
       this.styleDirty = true;
     }
@@ -410,6 +456,7 @@ export class GraphView {
     this.root.updateMatrixWorld();
     let growing = false;
     this.stepIntro(dt);
+    this.stepSpread(dt);
     const grow = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 10);
     for (let i = 0; i < this.nodes.length && !this.intro; i++) {
       const want = this.isBorn(this.nodes[i]!.id) ? 1 : 0;

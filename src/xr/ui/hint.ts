@@ -15,7 +15,7 @@ const H = 330;
 const GLYPH = 290;
 
 /** Which movement the animation shows. */
-export type Gesture = 'none' | 'pinch' | 'drag' | 'palm' | 'look' | 'menu' | 'tap' | 'twohand';
+export type Gesture = 'none' | 'pinch' | 'drag' | 'palm' | 'look' | 'menu' | 'tap' | 'twohand' | 'clap';
 
 export class Hint extends Surface {
   text = '';
@@ -375,6 +375,25 @@ function drawGesture(ctx: Ctx, g: Gesture, ctrl: boolean, cx: number, cy: number
       ctx.beginPath();
       ctx.arc(cx, cy + 40, 90, -Math.PI / 2, -Math.PI / 2 - (Math.PI / 3) * clamp01(t / 0.6), true);
       ctx.stroke();
+      break;
+    }
+    case 'clap': {
+      // two hands, edge on, come together and clap: the web of notes bursts out above them
+      const period = 2.6;
+      const ph = (time % period) / period;
+      const close = ph < 0.35 ? ease(ph / 0.35) : ph < 0.45 ? 1 : 1 - ease(clamp01((ph - 0.45) / 0.3));
+      const gap = 16 + 90 * (1 - close);
+      hand(ctx, cx - gap, cy + 40, 0.95, 0, 0.5);
+      hand(ctx, cx + gap, cy + 40, 0.95, 0, 0.5, true);
+      const burst = ph > 0.33 ? clamp01((ph - 0.33) / 0.4) : 0;
+      if (burst > 0) {
+        const n = 7;
+        for (let i = 0; i < n; i++) {
+          const a = -Math.PI / 2 + (i - (n - 1) / 2) * 0.42;
+          const r = 30 + 95 * ease(burst);
+          star(ctx, cx + Math.cos(a) * r, cy - 40 + Math.sin(a) * r * 0.8, 8, COLORS.accent, 1 - burst);
+        }
+      }
       break;
     }
     case 'twohand': {

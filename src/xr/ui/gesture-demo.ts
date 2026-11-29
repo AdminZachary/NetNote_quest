@@ -486,6 +486,26 @@ export class GestureDemo {
         this.map.rotation.y = t * 0.6;
         break;
       }
+      case 'clap': {
+        // the hands, palms facing, come together and clap: the little web pops out above them
+        const period = 2.6;
+        const ph = (t % period) / period;
+        const close = ph < 0.35 ? ease(ph / 0.35) : ph < 0.45 ? 1 : 1 - ease(clamp01((ph - 0.45) / 0.3));
+        const gap = 0.025 + 0.09 * (1 - close);
+        L.root.visible = R.root.visible = true;
+        L.root.position.set(-gap, -0.04, 0.05);
+        R.root.position.set(gap, -0.04, 0.05);
+        L.root.rotation.set(0, -Math.PI / 2, 0);
+        R.root.rotation.set(0, Math.PI / 2, 0);
+        L.pinch(0);
+        R.pinch(0);
+        const pop = ph > 0.33 ? ease(clamp01((ph - 0.33) / 0.3)) : 0;
+        this.map.visible = pop > 0.02;
+        this.map.position.set(0, 0.06, 0.02);
+        this.map.scale.setScalar(0.2 + 1.1 * pop);
+        this.map.rotation.y = t * 0.6;
+        break;
+      }
       case 'twohand': {
         // both hands take the map, pull apart and turn it: the library grows and turns with them
         const period = 3.6;
