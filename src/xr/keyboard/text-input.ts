@@ -104,6 +104,8 @@ export class InsertSegment {
 
 /** Marks the headset field as "holding something", so a Backspace on an empty keyboard still shows. */
 export const MARK = '\u200b';
+/** how long the headset field must stay empty before that counts as a Backspace (ms) */
+const SETTLE_MS = 160;
 
 const show = (v: string): string => v.replace(new RegExp(MARK, 'g'), '·').slice(-24);
 
@@ -119,6 +121,10 @@ export class TextInput {
   private field: HTMLTextAreaElement | HTMLInputElement;
   /** what the headset keyboard's own buffer held at its last write (without the mark) */
   private buffer = '';
+  /** headset: the field was emptied with nothing typed (a Backspace, if it stays empty), since when */
+  private pendingBack: number | null = null;
+  /** headset: when what this keyboard session typed was all removed (the mark goes back after a moment) */
+  private remarkAt: number | null = null;
   /** ?kbdebug: every event the field sees */
   onDebug: ((line: string) => void) | null = null;
   private state: TextSessionState = { text: '', caret: 0, keyboardOpen: false };
@@ -235,13 +241,45 @@ export class TextInput {
    * page only when you press Return or close it, sometimes by setting the value with no input event.
    */
   poll(): void {
-    if (!this.active || this.field.value === this.seen) return;
+    if (!this.active) return;
+    this.settle();
+    if (this.field.value === this.seen) return;
     this.log(`value set without an event → "${show(this.field.value)}"`);
     this.seen = this.field.value;
     // handed over while the keyboard is no longer focused: it has been closed
     if (this.env.document.activeElement !== this.field) this.requested = false;
     this.onTyped?.();
     this.sync();
+  }
+
+  /** Headset: act on an emptied field once it has stayed empty for a moment (see sync). */
+  private settle(): void {
+    if (!this.segment) {
+      this.pendingBack = this.remarkAt = null;
+      return;
+    }
+    const now = performance.now();
+    if (this.field.value !== '') {
+      if (this.field.value !== this.seen) return; // something new arrived: sync will see it
+      this.remarkAt = null;
+      return;
+    }
+    if (this.pendingBack !== null && now - this.pendingBack > SETTLE_MS) {
+      this.pendingBack = null;
+      const r = backspaceAt(this.state.text, this.state.caret);
+      this.log('backspace into the note');
+      this.state.text = r.text;
+      this.state.caret = r.caret;
+      this.segment = InsertSegment.at(r.text, r.caret, '');
+      this.buffer = '';
+      this.field.value = MARK;
+      this.seen = MARK;
+      this.emit();
+    } else if (this.remarkAt !== null && now - this.remarkAt > SETTLE_MS) {
+      this.remarkAt = null;
+      this.field.value = MARK;
+      this.seen = MARK;
+    }
   }
 
   /**
@@ -360,6 +398,7 @@ export class TextInput {
       if (!this.segment || this.env.document.activeElement !== this.field) {
         this.segment = InsertSegment.at(this.state.text, this.state.caret);
         this.buffer = '';
+        this.pendingBack = this.remarkAt = null;
         this.field.value = MARK;
         this.seen = MARK;
       }
@@ -466,18 +505,15 @@ export class TextInput {
     this.seen = raw;
     if (this.segment) {
       if (raw === '' && this.buffer === '') {
-        // a Backspace with nothing of this keyboard session's left to remove: the keyboard wrote its
-        // empty buffer over the mark. Remove the character before the cursor ourselves.
-        const r = backspaceAt(this.state.text, this.state.caret);
-        this.log('backspace into the note');
-        this.state.text = r.text;
-        this.state.caret = r.caret;
-        this.segment = InsertSegment.at(r.text, r.caret, '');
-        this.field.value = MARK;
-        this.seen = MARK;
-        this.emit();
+        // Maybe a Backspace with nothing of this keyboard session's left to remove (the keyboard wrote
+        // its empty buffer over the mark), or maybe the keyboard clearing the field just before it
+        // writes the next letter. Only once the field has stayed empty for a moment is it a
+        // Backspace (see poll): a letter arriving meanwhile cancels it.
+        if (this.pendingBack === null) this.pendingBack = performance.now();
+        this.log('field emptied: Backspace if it stays empty');
         return;
       }
+      this.pendingBack = null;
       const sel = this.field.selectionStart ?? raw.length;
       const clean = raw.split(MARK).join('');
       const marks = raw.slice(0, sel).split(MARK).length - 1;
@@ -485,11 +521,9 @@ export class TextInput {
       this.state.text = r.text;
       this.state.caret = r.caret;
       this.buffer = clean;
-      if (!clean) {
-        // everything this session typed is gone again: put the mark back for the next Backspace
-        this.field.value = MARK;
-        this.seen = MARK;
-      }
+      // everything this session typed is gone again: once the field settles, put the mark back so the
+      // next Backspace shows
+      this.remarkAt = clean ? null : performance.now();
     } else {
       this.state.text = this.field.value;
       this.state.caret = this.field.selectionStart ?? this.field.value.length;

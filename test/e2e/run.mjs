@@ -499,12 +499,31 @@ async function immersive(browser) {
       f.dispatchEvent(new window.Event('input', { bubbles: true }));
       return a.input.text;
     };
-    const steps = [write(''), write(''), write('s'), write('s!'), write('s'), write(''), write('')];
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const steps = [];
+    // a Backspace counts once the field stays empty for a moment
+    write('');
+    await wait(400);
+    steps.push(a.input.text);
+    write('');
+    await wait(400);
+    steps.push(a.input.text);
+    // the keyboard emptying the field just before it writes a letter is no Backspace
+    write('');
+    steps.push(write('s'));
+    steps.push(write('s!'));
+    steps.push(write('s'));
+    write('');
+    await wait(400);
+    steps.push(a.input.text);
+    write('');
+    await wait(400);
+    steps.push(a.input.text);
     a.cancelComposer();
     return { kind, steps };
   });
   check(
-    'headset keyboard: Backspace removes old text even with nothing typed yet, typing goes in at the cursor',
+    'headset keyboard: Backspace removes old text even with nothing typed yet, typing goes in at the cursor and never deletes',
     back.kind === 'INPUT:text' && back.steps.join('|') === 'Walking help|Walking hel|Walking hels|Walking hels!|Walking hels|Walking hel|Walking he',
     JSON.stringify(back),
   );
