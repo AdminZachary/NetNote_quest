@@ -984,11 +984,74 @@ async function handsDirect(browser) {
     );
   const typed = await poke('search', true);
   check('while you type, a resting fingertip presses nothing', typed.acted === null, String(typed.acted));
+  // the headset's own keyboard: each key changes the text at once, Backspace removes old text too
+  await page.evaluate(() => window.netnote.app.openComposer({ kind: 'new' }, 'Walking often clears the head.'));
+  await page.waitForTimeout(400);
+  const kb = await page.evaluate(() => {
+    const a = window.netnote.app;
+    const k = a.keyboard;
+    const c = a.composer;
+    const shown = k.mesh.visible;
+    const below = k.mesh.position.y < c.mesh.position.y - c.heightM / 2;
+    const press = (id) => {
+      k.repaint();
+      const r = k.regionCenter(id);
+      if (r) k.clickAt(r.x, r.y);
+    };
+    a.input.setCaret('Walking often'.length);
+    for (let i = 0; i < 6; i++) press('back');
+    const afterBack = a.input.text;
+    press('shift');
+    press('k:W');
+    press('k:e');
+    press('space');
+    const typed = a.input.text;
+    press('left');
+    press('left');
+    const caret = a.input.caret;
+    a.cancelComposer();
+    return { shown, below, afterBack, typed, caret };
+  });
+  await page.waitForTimeout(300);
+  const kbGone = await page.evaluate(() => !window.netnote.app.keyboard.mesh.visible);
+  check(
+    'while writing in the headset, its own keyboard sits below the panel, and goes when you are done',
+    kb.shown && kb.below && kbGone,
+    JSON.stringify({ shown: kb.shown, below: kb.below, kbGone }),
+  );
+  await page.evaluate(() => window.netnote.app.select('Memory.md'));
+  await page.waitForTimeout(400);
+  const toss = await page.evaluate(() => {
+    const a = window.netnote.app;
+    const c = a.cards.find((x) => x.mesh.visible) ?? a.cards[0];
+    if (!c) return null;
+    const V = c.mesh.position.constructor;
+    const eye = a.headPose().pos;
+    const side = new V(1, 0, 0);
+    const towards = eye.clone().sub(c.mesh.position).normalize();
+    const drag = (vel) => ({ pointerId: 1, surface: c, distance: 0.5, vel, last: c.mesh.position.clone(), lastT: performance.now() });
+    return {
+      quick: a.isToss(drag(side.clone().multiplyScalar(2))),
+      slow: a.isToss(drag(side.clone().multiplyScalar(0.4))),
+      towardsYou: a.isToss(drag(towards.multiplyScalar(2.5))),
+    };
+  });
+  check(
+    'a quick toss sends a card back into its star; a slow move or a pull towards you does not',
+    !!toss && toss.quick && !toss.slow && !toss.towardsYou,
+    JSON.stringify(toss),
+  );
+  check('Backspace on it removes text that was already there', kb.afterBack === 'Walking clears the head.', kb.afterBack);
+  check(
+    'keys type at the cursor at once (shift for one capital)',
+    kb.typed === 'WalkingWe  clears the head.' && kb.caret === 'WalkingWe'.length - 1,
+    JSON.stringify(kb),
+  );
   await page.waitForTimeout(600);
   const pressed = await poke('search');
   check('a fingertip press on the menu works (no ray needed)', pressed.acted === 'search', String(pressed.acted));
   const onlyMenu = await page.evaluate(() => window.netnote.app.pokeable.map((o) => o.name).sort());
-  check('only the menu bar answers a fingertip; other panels take the ray', onlyMenu.join() === 'dock,tools', onlyMenu.join());
+  check('only the menu bar and the keyboard answer a fingertip; other panels take the ray', onlyMenu.join() === 'dock,keyboard,tools', onlyMenu.join());
   check('with hands, the menu sits within reach of a fingertip', pressed.dist < 0.56, `${pressed.dist.toFixed(2)} m`);
   await page.evaluate(() => window.netnote.app.closeSearch?.());
   await page.waitForTimeout(300);

@@ -1,25 +1,27 @@
 /**
- * The holographic target around the note you are reading: a ring of fine ticks turning slowly, an arc
- * sweeping the other way, a dashed inner circle, and a small data readout off to the side on a leader
- * line (links out, links in, topic). It opens out of the star in about a third of a second when you
- * pick a note, and it stands still when "reduce motion" is on.
+ * The holographic target around the note you are reading. It wraps the star in three dimensions, so
+ * it reads as a solid object from any side: a wireframe geodesic shell turning slowly, three gyroscope
+ * rings on different axes turning the other ways, and a scan ring sliding up and down the shell. A
+ * small data readout sits off to the side on a leader line (links out, links in). It opens out of the
+ * star in about a third of a second when you pick a note, and it stands still when "reduce motion" is on.
  *
- * One billboard quad with the whole ring drawn in its fragment shader (no textures, one draw call),
- * plus a sprite and a two-point line for the readout.
+ * A handful of line and mesh draws, all additive, none of them pickable.
  */
 import {
   AdditiveBlending,
+  EdgesGeometry,
+  IcosahedronGeometry,
+  LineSegments,
+  MeshBasicMaterial,
+  TorusGeometry,
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
-  Color,
   Group,
   Line,
   LineBasicMaterial,
   Mesh,
-  PlaneGeometry,
   SRGBColorSpace,
-  ShaderMaterial,
   Sprite,
   SpriteMaterial,
   Vector3,
@@ -28,53 +30,17 @@ import {
 export const HUD = '#5ff2ff';
 export const MONO = '"JetBrains Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace';
 
-const VERT = /* glsl */ `
-uniform float uSize;
-varying vec2 vUv;
-void main() {
-  vec4 c = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-  c.xy += position.xy * uSize;
-  vUv = position.xy * 2.0;
-  gl_Position = projectionMatrix * c;
-}`;
-
-const FRAG = /* glsl */ `
-uniform vec3 uColor;
-uniform float uTime;
-uniform float uOpen;
-varying vec2 vUv;
-const float TAU = 6.2831853;
-float band(float r, float a, float b, float aa) { return smoothstep(a - aa, a, r) * (1.0 - smoothstep(b, b + aa, r)); }
-void main() {
-  float r = length(vUv) / max(0.35, uOpen);
-  if (r > 1.0) discard;
-  float ang = atan(vUv.y, vUv.x);
-  float aa = fwidth(r) * 1.2;
-  float a = 0.0;
-  // outer hairline circle
-  a += band(r, 0.615, 0.625, aa) * 0.55;
-  // ticks: 72 of them, every sixth longer, turning slowly
-  float t1 = fract((ang + uTime * 0.12) / TAU * 72.0);
-  float tick = 1.0 - smoothstep(0.0, 0.18, abs(t1 - 0.5) - 0.32);
-  float majorTick = 1.0 - step(1.0 / 12.0, fract((ang + uTime * 0.12) / TAU * 12.0));
-  a += tick * band(r, 0.66, mix(0.7, 0.76, majorTick), aa) * 0.8;
-  // a sweeping arc the other way, and a short one opposite it
-  float s = fract((ang - uTime * 0.45) / TAU);
-  a += (step(s, 0.22) + step(0.5, s) * step(s, 0.55)) * band(r, 0.8, 0.83, aa);
-  // a dashed inner circle
-  float d = fract((ang + uTime * 0.3) / TAU * 28.0);
-  a += step(d, 0.55) * band(r, 0.47, 0.485, aa) * 0.6;
-  // four little brackets at the compass points
-  float q = abs(fract(ang / TAU * 4.0 + 0.5) - 0.5);
-  a += step(q, 0.035) * band(r, 0.9, 0.97, aa);
-  a *= smoothstep(0.0, 0.6, uOpen);
-  gl_FragColor = vec4(uColor * a, 1.0);
-}`;
-
 export class Reticle {
   readonly group = new Group();
-  private readonly ring: Mesh;
-  private readonly mat: ShaderMaterial;
+  /** everything that wraps the star (scaled to the star's size, sits on it) */
+  private readonly shell = new Group();
+  private readonly geo: LineSegments;
+  private readonly gyros: Mesh[] = [];
+  private readonly scan: Mesh;
+  private readonly lineMat: LineBasicMaterial;
+  private readonly ringMat: MeshBasicMaterial;
+  private readonly scanMat: MeshBasicMaterial;
+  private time = 0;
   private readonly readout: Sprite;
   private readonly leader: Line;
   private readonly canvas = document.createElement('canvas');
@@ -85,18 +51,35 @@ export class Reticle {
 
   constructor() {
     this.group.name = 'reticle';
-    this.mat = new ShaderMaterial({
-      vertexShader: VERT,
-      fragmentShader: FRAG,
-      transparent: true,
-      depthWrite: false,
-      blending: AdditiveBlending,
-      uniforms: { uColor: { value: new Color(HUD) }, uTime: { value: 0 }, uOpen: { value: 0 }, uSize: { value: 0.1 } },
+    const add = { transparent: true, depthWrite: false, blending: AdditiveBlending, toneMapped: false } as const;
+    // the geodesic shell: the edges of a once-subdivided icosahedron (radius 1, scaled per frame)
+    this.lineMat = new LineBasicMaterial({ color: HUD, opacity: 0.5, ...add });
+    this.geo = new LineSegments(new EdgesGeometry(new IcosahedronGeometry(1, 1)), this.lineMat);
+    // three gyroscope rings a little outside it, each on its own axis
+    this.ringMat = new MeshBasicMaterial({ color: HUD, opacity: 0.85, ...add });
+    const ringGeo = new TorusGeometry(1.22, 0.014, 6, 96);
+    for (const [x, y, z] of [
+      [Math.PI / 2, 0, 0],
+      [0, Math.PI / 2, Math.PI / 5],
+      [Math.PI / 3, 0, Math.PI / 2.6],
+    ] as const) {
+      const pivot = new Group();
+      pivot.rotation.set(x, y, z);
+      const ring = new Mesh(ringGeo, this.ringMat);
+      pivot.add(ring);
+      this.shell.add(pivot);
+      this.gyros.push(ring);
+    }
+    // the scan: a bright ring sliding from pole to pole over the shell
+    this.scanMat = new MeshBasicMaterial({ color: '#ffffff', opacity: 0.7, ...add });
+    this.scan = new Mesh(new TorusGeometry(1, 0.01, 4, 72), this.scanMat);
+    this.scan.rotation.x = Math.PI / 2;
+    this.shell.add(this.geo, this.scan);
+    this.shell.traverse((o) => {
+      o.raycast = () => undefined;
+      o.frustumCulled = false;
+      o.renderOrder = 4;
     });
-    this.ring = new Mesh(new PlaneGeometry(1, 1), this.mat);
-    this.ring.frustumCulled = false;
-    this.ring.raycast = () => undefined;
-    this.ring.renderOrder = 4;
     this.canvas.width = 640;
     this.canvas.height = 120;
     this.tex = new CanvasTexture(this.canvas);
@@ -110,7 +93,7 @@ export class Reticle {
     this.leader = new Line(lg, new LineBasicMaterial({ color: HUD, transparent: true, opacity: 0.7, depthWrite: false }));
     this.leader.frustumCulled = false;
     this.leader.raycast = () => undefined;
-    this.group.add(this.ring, this.readout, this.leader);
+    this.group.add(this.shell, this.readout, this.leader);
     this.group.visible = false;
   }
 
@@ -159,13 +142,25 @@ export class Reticle {
     this.open = on ? Math.min(1, this.open + dt / 0.35) : Math.max(0, this.open - dt / 0.2);
     this.group.visible = this.open > 0.001 && !!at;
     if (!this.group.visible || !at) return;
-    if (!reduced) this.mat.uniforms.uTime!.value = (this.mat.uniforms.uTime!.value + dt) % 1000;
+    if (!reduced) this.time = (this.time + dt) % 1000;
     const k = 1 - Math.pow(1 - this.open, 3);
-    this.mat.uniforms.uOpen!.value = k;
-    // the ring: a fixed size around the star in the world (about 7 star radii, never tiny)
+    // the shell: about 3.5 star radii in the world (never tiny), opening out of the star
     const world = Math.max(radius * scale * 7, 0.06);
-    this.mat.uniforms.uSize!.value = world;
-    this.ring.position.copy(at);
+    const shellR = (world * 0.3 * (0.35 + 0.65 * k)) / scale;
+    this.shell.position.copy(at);
+    this.shell.scale.setScalar(shellR);
+    const t = this.time;
+    this.geo.rotation.set(t * 0.07, t * 0.18, 0);
+    this.gyros[0]!.rotation.z = t * 0.6;
+    this.gyros[1]!.rotation.z = -t * 0.45;
+    this.gyros[2]!.rotation.z = t * 0.33;
+    const y = Math.sin(t * 1.3) * 0.92;
+    this.scan.position.y = y;
+    const sr = Math.sqrt(Math.max(0, 1 - y * y)) * 1.02;
+    this.scan.scale.set(sr, sr, 1);
+    this.lineMat.opacity = 0.5 * k;
+    this.ringMat.opacity = 0.85 * k;
+    this.scanMat.opacity = 0.55 * k * (0.4 + 0.6 * sr);
     // the readout: off to the upper right of the ring, on a short leader line
     this.draw(info.title, info.data);
     const R = (world * 0.5) / scale;
@@ -189,8 +184,12 @@ export class Reticle {
   }
 
   dispose(): void {
-    this.ring.geometry.dispose();
-    this.mat.dispose();
+    this.geo.geometry.dispose();
+    this.gyros[0]!.geometry.dispose();
+    this.scan.geometry.dispose();
+    this.lineMat.dispose();
+    this.ringMat.dispose();
+    this.scanMat.dispose();
     this.tex.dispose();
     this.readout.material.dispose();
     this.leader.geometry.dispose();

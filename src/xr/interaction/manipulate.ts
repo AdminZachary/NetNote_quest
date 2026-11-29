@@ -3,7 +3,8 @@
  *   - pinch empty space with one hand and move it: the graph follows the hand (translation only, so it
  *     never tilts on you), and keeps a little momentum when you let go;
  *   - pinch with both hands: pull apart / push together to zoom, turn them around each other to rotate
- *     about the vertical axis; the point between your hands stays under your hands;
+ *     about the vertical axis; the point between your hands stays under your hands; let go while
+ *     turning and the graph keeps spinning like a globe you gave a push, slowing to a stop;
  *   - with a mouse (desktop preview): drag to orbit, wheel to zoom.
  * The maths is in pure functions below so it is unit-tested without a headset.
  */
@@ -54,6 +55,11 @@ interface Snapshot {
 }
 
 const Y = new Vector3(0, 1, 0);
+/** a turn faster than this when you let go keeps spinning (rad/s) */
+export const SPIN_MIN = 0.9;
+const SPIN_MAX = 4;
+/** how quickly a spin dies down (1/s): about two seconds to a stop */
+const SPIN_DRAG = 1.6;
 
 /**
  * Applies hand motion to a target object (the graph root). Feed it pointer poses; call `update(dt)`
@@ -65,6 +71,11 @@ export class RoomManipulator {
   private two: { a: number; b: number; a0: Vector3; b0: Vector3 } | null = null;
   private velocity = new Vector3();
   private lastMove = 0;
+  /** turning speed while two hands hold it (rad/s), and the spin it keeps after you let go */
+  private yawVel = 0;
+  private lastYaw = 0;
+  private pivot = new Vector3();
+  private spin: { vel: number; pivot: Vector3 } | null = null;
   minScale = 0.0005;
   maxScale = 0.05;
   /** called once a drag moved enough to count as a manipulation (onboarding listens) */
@@ -72,6 +83,11 @@ export class RoomManipulator {
   private reported = new Set<string>();
 
   constructor(private target: Object3D) {}
+
+  /** Is the graph still turning from a push? */
+  get spinning(): boolean {
+    return !!this.spin;
+  }
 
   get active(): boolean {
     return this.grips.size > 0;
@@ -81,8 +97,11 @@ export class RoomManipulator {
     const p = new Vector3(pos.x, pos.y, pos.z);
     this.grips.set(pointerId, { start: p.clone(), last: p.clone() });
     this.velocity.set(0, 0, 0);
+    this.spin = null;
     this.snapshot();
     if (this.grips.size === 2) {
+      this.yawVel = 0;
+      this.lastYaw = 0;
       const [a, b] = [...this.grips.keys()] as [number, number];
       this.two = { a, b, a0: this.grips.get(a)!.last.clone(), b0: this.grips.get(b)!.last.clone() };
     }
@@ -111,6 +130,14 @@ export class RoomManipulator {
       this.target.quaternion.copy(rot).multiply(this.base.quaternion);
       this.target.scale.setScalar(scale);
       if (Math.abs(d.scale - 1) > 0.05) this.report('zoom');
+      this.pivot.set(d.pivot.x, d.pivot.y, d.pivot.z);
+      // both hands report in the same frame: measure the speed over whole frames only
+      const ms = now - this.lastMove;
+      if (ms >= 8) {
+        this.yawVel = this.yawVel * 0.5 + ((d.yaw - this.lastYaw) / (ms / 1000)) * 0.5;
+        this.lastYaw = d.yaw;
+        this.lastMove = now;
+      }
       return;
     }
     const delta = p.clone().sub(g.last);
@@ -124,6 +151,10 @@ export class RoomManipulator {
 
   end(pointerId: number): void {
     if (!this.grips.delete(pointerId)) return;
+    // a push as you let go: keep turning (only a real flick, not the drift of a careful turn)
+    if (this.two && performance.now() - this.lastMove < 80 && Math.abs(this.yawVel) > SPIN_MIN) {
+      this.spin = { vel: Math.max(-SPIN_MAX, Math.min(SPIN_MAX, this.yawVel)), pivot: this.pivot.clone() };
+    }
     this.two = null;
     if (this.grips.size === 1) {
       // continue with the remaining hand from where it is now
@@ -136,11 +167,20 @@ export class RoomManipulator {
   cancel(): void {
     this.grips.clear();
     this.two = null;
+    this.spin = null;
     this.velocity.set(0, 0, 0);
   }
 
   /** Momentum after letting go; stops in about half a second. */
   update(dt: number): void {
+    const sp = this.spin;
+    if (sp && !this.two) {
+      const q = new Quaternion().setFromAxisAngle(Y, sp.vel * dt);
+      this.target.position.sub(sp.pivot).applyQuaternion(q).add(sp.pivot);
+      this.target.quaternion.premultiply(q);
+      sp.vel *= Math.exp(-dt * SPIN_DRAG);
+      if (Math.abs(sp.vel) < 0.03) this.spin = null;
+    }
     if (this.grips.size || this.velocity.lengthSq() < 1e-6) return;
     this.target.position.addScaledVector(this.velocity, dt);
     this.velocity.multiplyScalar(Math.exp(-dt * 6));

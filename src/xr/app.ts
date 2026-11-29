@@ -35,7 +35,7 @@ import {
 import { relatedFor } from '../core/insights/engine';
 import { bounds, layoutGraph, type LayoutNode } from '../core/layout/force';
 import type { Library } from '../app/library';
-import { reasonText, t } from '../app/i18n';
+import { getLocale, reasonText, t } from '../app/i18n';
 import { GraphView } from './graph/graph-view';
 import { RoomManipulator } from './interaction/manipulate';
 import { TextInput } from './keyboard/text-input';
@@ -96,6 +96,8 @@ const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: COLORS.gold, pill
 import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
 import { NoteEditor } from './ui/note-editor';
+import { KeyboardPanel } from './ui/keyboard-panel';
+import { Dictation, joinPhrase } from './keyboard/voice';
 import { joinBlocks, splitBlocks } from '../core/markdown/blocks';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
 import { countAt, nextTourStop, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
@@ -121,7 +123,14 @@ interface PanelDrag {
   pointerId: number;
   surface: Surface;
   distance: number;
+  /** how fast the panel moves now (m/s, smoothed), for a toss */
+  vel: Vector3;
+  last: Vector3;
+  lastT: number;
 }
+
+/** Toss a card faster than this (sideways or away, m/s) as you let go and it goes back into its star. */
+export const TOSS_SPEED = 1.3;
 
 type WriteMode =
   | { kind: 'new' }
@@ -188,6 +197,10 @@ export class NetNoteApp {
   readonly sound = new Sound();
   readonly tools = new ToolsRow();
   readonly editor = new NoteEditor();
+  /** the headset's own keyboard, under whatever you are writing in */
+  readonly keyboard = new KeyboardPanel();
+  /** the microphone key on it */
+  readonly dictation = new Dictation();
   readonly companion = new Companion();
   readonly brain: CompanionBrain;
   /** card motion: where each shelf card is gliding to, when it appeared, when its note changed */
@@ -335,6 +348,19 @@ export class NetNoteApp {
     this.register(this.tools.mesh, true); // the More row belongs to the menu bar
     this.register(this.editor.mesh, false);
     this.editor.mesh.visible = false;
+    this.register(this.keyboard.mesh, true); // a keyboard answers a fingertip as well as the ray
+    this.keyboard.mesh.visible = false;
+    this.keyboard.onAction = (id) => this.onKey(id);
+    this.dictation.onPhrase = (p) => {
+      if (!this.input.isActive) return;
+      this.input.insert(joinPhrase(this.input.text.slice(0, this.input.caret), p));
+    };
+    // no speech recognition here: the Quest keyboard's own microphone dictates instead
+    this.dictation.onUnavailable = () => this.input.isActive && this.input.showKeyboard();
+    this.dictation.onChange = () => {
+      this.keyboard.listening = this.dictation.listening;
+      this.keyboard.invalidate();
+    };
     this.editor.onAction = (id, data) => this.onEditor(id, data);
     this.tools.mesh.visible = false;
     this.tools.onAction = (id) => this.onTool(id as ToolAction);
@@ -575,7 +601,19 @@ export class NetNoteApp {
     this.followLazily(eye, quat);
     this.animateCards(dt, reduced);
     this.materializer.update();
-    for (const s of [this.dock, this.tools, this.composer, this.editor, this.search, this.insightsPanel, this.wallBar, ...this.cards, ...this.tags]) {
+    this.placeKeyboard();
+    for (const s of [
+      this.dock,
+      this.tools,
+      this.composer,
+      this.editor,
+      this.keyboard,
+      this.search,
+      this.insightsPanel,
+      this.wallBar,
+      ...this.cards,
+      ...this.tags,
+    ]) {
       s.update();
       s.tickGlass(dt, reduced);
     }
@@ -1068,7 +1106,14 @@ export class NetNoteApp {
       // the top strip is the handle (taller on the wall, where cards hang at half size)
       if (!e.uv || e.uv.y < (s instanceof NoteCard && this.onWall.has(s) ? 0.8 : 0.9)) return;
       const origin = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
-      this.panelDrag = { pointerId: e.pointerId, surface: s, distance: origin.distanceTo(s.mesh.position) };
+      this.panelDrag = {
+        pointerId: e.pointerId,
+        surface: s,
+        distance: origin.distanceTo(s.mesh.position),
+        vel: new Vector3(),
+        last: s.mesh.position.clone(),
+        lastT: performance.now(),
+      };
       this.lastPointer.set(e.pointerId, e);
       s.mesh.setPointerCapture(e.pointerId);
     });
@@ -1078,10 +1123,28 @@ export class NetNoteApp {
     m.addEventListener('pointerup', (e) => {
       if (this.panelDrag?.pointerId === e.pointerId) {
         s.mesh.releasePointerCapture(e.pointerId);
+        const d = this.panelDrag;
         this.panelDrag = null;
-        if (s instanceof NoteCard) this.dropCard(s);
+        if (s instanceof NoteCard) {
+          if (this.isToss(d) && !this.onWall.has(s) && !this.wallGeo.inZone(this.locateOnWall(s.mesh.position))) {
+            this.sound.play('whoosh', s.mesh.position, this.world.session);
+            this.closeCard(s);
+          } else this.dropCard(s);
+        }
       }
     });
+  }
+
+  /**
+   * Was the card let go in a quick toss? Sideways or away from you, never towards you (that is
+   * bringing it closer to read) and never a slow move (that is placing it).
+   */
+  private isToss(d: PanelDrag): boolean {
+    if (performance.now() - d.lastT > 90) return false;
+    const eye = this.headPose().pos;
+    const away = d.surface.mesh.position.clone().sub(eye).normalize();
+    if (d.vel.dot(away) < -0.3) return false;
+    return d.vel.length() > TOSS_SPEED;
   }
 
   private updatePanelDrag(): void {
@@ -1094,6 +1157,17 @@ export class NetNoteApp {
     if (target.distanceTo(d.surface.mesh.position) > 0.01 && d.surface instanceof NoteCard) this.moved.add(d.surface);
     d.surface.mesh.position.lerp(target, 0.5);
     faceTowards(d.surface.mesh, this.headPose().pos);
+    const now = performance.now();
+    const ms = now - d.lastT;
+    if (ms >= 8) {
+      const v = d.surface.mesh.position
+        .clone()
+        .sub(d.last)
+        .divideScalar(ms / 1000);
+      d.vel.lerp(v, 0.5);
+      d.last.copy(d.surface.mesh.position);
+      d.lastT = now;
+    }
     // shrinks to wall size while it's over the wall, so you see how it will hang there
     if (d.surface instanceof NoteCard) {
       const over = this.wallGeo.inZone(this.locateOnWall(d.surface.mesh.position));
@@ -1155,7 +1229,7 @@ export class NetNoteApp {
     render();
     // the writing card sits low and close, where the keyboard will appear just beneath it
     // (the menu steps aside meanwhile, so nothing sits between the card and the keyboard)
-    const p = shelfPoint(this.home, 0, -0.1, 0.62);
+    const p = shelfPoint(this.home, 0, this.immersive ? -0.03 : -0.1, 0.62);
     this.composer.mesh.position.copy(p);
     faceTowards(this.composer.mesh, this.home.position);
     this.composer.mesh.visible = true;
@@ -1164,6 +1238,91 @@ export class NetNoteApp {
   }
 
   /** Is a writing panel (the writing card or the note editor) open? */
+  /** Which panel you are writing in now (the keyboard sits under it), or null. */
+  private typingPanel(): Surface | null {
+    if (!this.immersive || !this.input.isActive) return null;
+    if (this.editor.mesh.visible) return this.editor;
+    if (this.composer.mesh.visible) return this.composer;
+    if (this.search.mesh.visible) return this.search;
+    return null;
+  }
+
+  /**
+   * The keyboard: low and close, tilted up towards you like a keyboard on a desk, in the direction of
+   * the panel you write in (within a fingertip's reach, below the panel so it never covers it).
+   */
+  private placeKeyboard(): void {
+    const panel = this.typingPanel();
+    const kb = this.keyboard;
+    if (!panel) {
+      kb.mesh.visible = false;
+      if (this.dictation.listening) this.dictation.stop();
+      return;
+    }
+    const eye = this.home.position;
+    const dir = panel.mesh.position.clone().sub(eye).setY(0);
+    if (dir.lengthSq() < 1e-6) dir.set(-Math.sin(this.home.yaw), 0, -Math.cos(this.home.yaw));
+    dir.normalize();
+    const target = eye
+      .clone()
+      .addScaledVector(dir, 0.42)
+      .setY(eye.y - 0.36);
+    if (!kb.mesh.visible) kb.mesh.position.copy(target);
+    else kb.mesh.position.lerp(target, 0.2);
+    faceTowards(kb.mesh, eye);
+    kb.mesh.visible = true;
+  }
+
+  /** A key on the headset's keyboard. */
+  private onKey(id: string): void {
+    const a = this.keyboard.actionOf(id);
+    if (!a || !this.input.isActive) return;
+    const kb = this.keyboard;
+    switch (a.type) {
+      case 'char':
+        if (a.char === '[[]]') {
+          this.input.insert('[[]]');
+          this.input.moveCaret(-2);
+        } else this.input.insert(a.char);
+        if (kb.shift) {
+          kb.shift = false;
+          kb.invalidate();
+        }
+        break;
+      case 'space':
+        this.input.insert(' ');
+        break;
+      case 'back':
+        this.input.backspace();
+        break;
+      case 'enter':
+        this.input.enter();
+        break;
+      case 'left':
+        this.input.moveCaret(-1);
+        break;
+      case 'right':
+        this.input.moveCaret(1);
+        break;
+      case 'shift':
+        kb.shift = !kb.shift;
+        kb.invalidate();
+        break;
+      case 'layer':
+        kb.layer = kb.layer === 'abc' ? 'sym' : 'abc';
+        kb.shift = false;
+        kb.invalidate();
+        break;
+      case 'system':
+        this.input.showKeyboard();
+        break;
+      case 'voice':
+        this.dictation.toggle(getLocale() === 'zh' ? 'zh-CN' : 'en-US');
+        break;
+    }
+    kb.typed(id);
+  }
+
   get writing(): boolean {
     return this.composer.mesh.visible || this.editor.mesh.visible;
   }
@@ -1200,7 +1359,7 @@ export class NetNoteApp {
     this.input.onSubmit = () => void this.saveEditor();
     this.input.onCancel = () => this.closeEditor();
     render();
-    const p = shelfPoint(this.home, 0, -0.06, 0.66);
+    const p = shelfPoint(this.home, 0, this.immersive ? 0.02 : -0.06, 0.66);
     this.editor.mesh.position.copy(p);
     faceTowards(this.editor.mesh, this.home.position);
     this.editor.mesh.visible = true;
@@ -2542,10 +2701,12 @@ export class NetNoteApp {
     const shelf = this.cards.filter((c) => c.mesh.visible && !this.onWall.has(c));
     const anyPointed = shelf.some((c) => c.pointed);
     const lead = anyPointed ? null : (shelf.find((c) => c.path === this.graph.selected) ?? shelf[0]);
+    // while you write, the cards step right back so the writing panel in front reads cleanly
+    const writing = this.writing;
     for (const c of shelf) {
-      const front = shelf.length < 2 || c.pointed || c === lead;
-      c.baseFocus = front ? 0.6 : 0.12;
-      const k = front ? 1 : 0.78;
+      const front = !writing && (shelf.length < 2 || c.pointed || c === lead);
+      c.baseFocus = writing ? 0.04 : front ? 0.6 : 0.12;
+      const k = writing ? 0.22 : front ? 1 : 0.78;
       c.mesh.material.color.setScalar(c.mesh.material.color.r + (k - c.mesh.material.color.r) * 0.2);
     }
   }

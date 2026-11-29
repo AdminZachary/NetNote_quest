@@ -179,7 +179,9 @@ export class Territories {
       const d = pts.map((p) => p.distanceTo(it.centre)).sort((a, b) => a - b);
       it.r = Math.max(d[Math.floor(d.length * 0.85)] ?? 0, 0.06 / s) + 0.05 / s;
       const inside = smooth(headL.distanceTo(it.centre), it.r * 0.9, it.r * 1.7);
-      const a = this.shown * inside;
+      // with a note in focus, the territories it does not belong to step back with their stars
+      const mine = !g.selected || it.topic.members.includes(g.selected);
+      const a = this.shown * inside * (mine ? 1 : 0.3);
       it.alpha = a;
       it.halo.visible = it.label.sprite.visible = a > 0.01;
       it.halo.position.copy(it.centre);
@@ -247,7 +249,7 @@ export class Territories {
       if (!p || i === undefined) continue;
       r.sprite.position.copy(p);
       r.sprite.scale.setScalar(Math.max(g.radiusOf(i) * 3.6, 0.03 / s));
-      r.sprite.material.opacity = 0.9 * this.shown;
+      r.sprite.material.opacity = 0.9 * this.shown * g.presenceOf(r.id);
     }
   }
 }

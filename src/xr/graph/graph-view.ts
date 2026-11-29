@@ -60,6 +60,9 @@ export interface GraphStyle {
   passthrough: boolean;
 }
 
+/** How bright a star unrelated to the note in focus stays (its colour, glow and links scale by it). */
+export const FADED = 0.07;
+
 export class GraphView {
   /** Positioned and scaled by the room; children live in layout units. */
   readonly root = new Group();
@@ -102,6 +105,8 @@ export class GraphView {
   /** time machine: notes not yet born are hidden; each grows in over ~0.3 s */
   private born: Set<string> | null = null;
   private growth = new Float32Array(0);
+  /** how present each star is (1 = fully, FADED = stepped back while another note is in focus), eased */
+  private presence = new Float32Array(0);
   /** the radius each star is drawn at this frame (layout units) */
   private drawn = new Float32Array(0);
   /** stars with a gold bridge ring around them (drawn by the territories) */
@@ -271,6 +276,7 @@ export class GraphView {
     const real = this.nodes.filter((n) => !n.ghost && !n.file);
     this.important = [...real].sort((a, b) => b.degree - a.degree || a.name.localeCompare(b.name)).map((n) => n.id);
     this.growth = new Float32Array(this.nodes.length).fill(1);
+    this.presence = new Float32Array(this.nodes.length).fill(1);
     this.born = null;
     this.rebuildMeshes();
     this.styleDirty = true;
@@ -337,6 +343,12 @@ export class GraphView {
     // index pages are not more important just because they list everything
     const deg = this.hubs.has(n.id) ? Math.min(n.degree, 12) : n.degree;
     return nodeRadius({ degree: deg, ghost: n.ghost }) * 0.9;
+  }
+
+  /** How present a star is right now (1, or down to FADED while an unrelated note is in focus). */
+  presenceOf(id: string): number {
+    const i = this.index.get(id);
+    return i === undefined ? 1 : (this.presence[i] ?? 1);
   }
 
   neighboursOf(id: string): Set<string> {
@@ -417,6 +429,18 @@ export class GraphView {
     }
     if (this.hovered) lit.add(this.hovered);
     const dimOthers = !!focus || this.highlight.size > 0;
+    // stars that have nothing to do with the note in focus fade back (eased, so the web breathes out
+    // around your note instead of snapping); its neighbours and anything lit stay at full strength
+    if (this.presence.length !== this.nodes.length) this.presence = new Float32Array(this.nodes.length).fill(1);
+    const fadeK = this.reducedMotion ? 1 : 1 - Math.exp(-dt * 7);
+    for (let i = 0; i < this.nodes.length; i++) {
+      const want = dimOthers && !lit.has(this.nodes[i]!.id) ? FADED : 1;
+      const p = this.presence[i]!;
+      if (p !== want) {
+        this.presence[i] = Math.abs(want - p) < 0.005 ? want : p + (want - p) * fadeK;
+        this.styleDirty = true;
+      }
+    }
 
     for (let i = 0; i < this.nodes.length; i++) {
       const n = this.nodes[i]!;
@@ -431,7 +455,8 @@ export class GraphView {
       this.pickMesh.setMatrixAt(i, tmpM);
       if (this.styleDirty) {
         tmpC.set(this.colorOf(n.id));
-        if (dimOthers && !lit.has(n.id)) tmpC.multiplyScalar(0.28);
+        const pres = this.presence[i] ?? 1;
+        if (pres < 1) tmpC.multiplyScalar(pres);
         else if (n.id === focus) tmpC.lerp(new Color(0xffffff), 0.35);
         if (n.ghost) tmpC.multiplyScalar(0.6);
         this.nodeMesh.setColorAt(i, tmpC);
@@ -465,7 +490,8 @@ export class GraphView {
       this.linkMesh.setMatrixAt(k, tmpM);
       if (this.styleDirty) {
         let alpha = calm ? (l.hub ? 0.14 : l.cross ? 0.44 : 0.36) : l.hub ? 0.12 : l.cross ? 0.42 : 0.3;
-        if (dimOthers) alpha = touchesFocus || (lit.has(sid) && lit.has(tid) && !focus) ? 0.95 : alpha * 0.25;
+        if (dimOthers && (touchesFocus || (lit.has(sid) && lit.has(tid) && !focus))) alpha = 0.95;
+        else alpha *= Math.min(this.presence[l.s] ?? 1, this.presence[l.t] ?? 1) * (dimOthers ? 0.7 : 1);
         if (this.style.passthrough) alpha = Math.min(1, alpha * 1.3);
         alpha *= Math.max(0, Math.min(this.growth[l.s] ?? 1, this.growth[l.t] ?? 1));
         this.linkAlpha.setX(k, alpha);
@@ -556,7 +582,7 @@ export class GraphView {
       const silhouette = (rWorld / Math.sqrt(Math.max(1e-6, dist * dist - rWorld * rWorld))) * dist; // apparent radius at the star's distance
       const off = (Math.max(rWorld, silhouette) + hM * 0.3) / scale;
       lab.sprite.position.set(p.x + up.x * off, p.y + up.y * off, p.z + up.z * off);
-      lab.opacity = kind === 'focus' || lit.has(id) || !this.selected ? 1 : 0.55;
+      lab.opacity = kind === 'focus' || lit.has(id) || !this.selected ? 1 : 0.2;
       lab.sprite.visible = true;
     }
   }

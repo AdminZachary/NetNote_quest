@@ -61,6 +61,8 @@ export abstract class Surface {
   private pressed: HitRegion | null = null;
   /** Canvas position of the latest click, so a handler can tell where inside a region it landed. */
   lastPoint: { x: number; y: number } | null = null;
+  /** a keyboard: presses are typing, never held back by the "you are typing" guard */
+  protected keys = false;
   /** the frosted layer behind the text (panels that opt in with `useGlass`) */
   glass: GlassSlab | null = null;
   /** focus glow when nobody points at the panel (the app lowers it for cards in the background) */
@@ -280,7 +282,7 @@ export abstract class Surface {
       const p = this.toPx(e);
       if (!p) return;
       const touch = isTouch(e);
-      if (Surface.quiet(e)) return;
+      if (!this.keys && Surface.quiet(e)) return;
       this.downs.set(e.pointerId, { ...p, touch });
       const h = this.hitAt(p.x, p.y);
       if (h) {

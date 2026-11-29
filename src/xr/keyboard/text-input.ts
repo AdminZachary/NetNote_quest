@@ -337,6 +337,50 @@ export class TextInput {
     this.emit();
   }
 
+  /** Type text at the cursor (the headset's own keyboard). */
+  insert(s: string): void {
+    if (!this.active || !s) return;
+    if (!this.multiline && s.includes('\n')) {
+      this.onSubmit?.();
+      return;
+    }
+    const { text, caret } = this.state;
+    this.setValue(text.slice(0, caret) + s + text.slice(caret), caret + s.length);
+  }
+
+  /** Remove the character just before the cursor (a whole emoji or surrogate pair at once). */
+  backspace(): void {
+    const { text, caret } = this.state;
+    if (!this.active || caret <= 0) return;
+    const head = Array.from(text.slice(0, caret));
+    head.pop();
+    const h = head.join('');
+    this.setValue(h + text.slice(caret), h.length);
+  }
+
+  /** Move the cursor by whole characters. */
+  moveCaret(by: number): void {
+    if (!this.active) return;
+    const { text, caret } = this.state;
+    let i = caret;
+    for (let k = 0; k < Math.abs(by); k++) {
+      if (by < 0 && i > 0) i -= /[\udc00-\udfff]/.test(text[i - 1] ?? '') && i > 1 ? 2 : 1;
+      if (by > 0 && i < text.length) i += /[\ud800-\udbff]/.test(text[i] ?? '') ? 2 : 1;
+    }
+    this.setCaret(i);
+  }
+
+  /** Return on the headset's own keyboard: a new line, or "done" on a one-line field. */
+  enter(): void {
+    if (!this.active) return;
+    if (this.multiline) this.insert('\n');
+    else this.onSubmit?.();
+  }
+
+  get isMultiline(): boolean {
+    return this.multiline;
+  }
+
   /** Remove the word just before the cursor. */
   deleteWord(): void {
     const r = deleteWordBefore(this.state.text, this.state.caret);
