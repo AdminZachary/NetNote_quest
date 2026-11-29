@@ -513,7 +513,11 @@ async function immersive(browser) {
     steps.push(write('s'));
     steps.push(write('s!'));
     steps.push(write('s'));
+    // the keyboard takes the last letter it typed away; the key coming up afterwards (and the cursor
+    // moving) must not count as one more Backspace
     write('');
+    f.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Unidentified', bubbles: true }));
+    document.dispatchEvent(new window.Event('selectionchange'));
     await wait(400);
     steps.push(a.input.text);
     write('');

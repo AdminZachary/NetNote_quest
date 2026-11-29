@@ -252,11 +252,12 @@ export class TextInput {
     this.settle();
     if (this.field.value === this.seen) return;
     this.log(`value set without an event → "${show(this.field.value)}"`);
+    const prev = this.seen;
     this.seen = this.field.value;
     // handed over while the keyboard is no longer focused: it has been closed
     if (this.env.document.activeElement !== this.field) this.requested = false;
     this.onTyped?.();
-    this.sync();
+    this.sync(prev);
   }
 
   /** Headset: act on an emptied field once it has stayed empty for a moment (see sync). */
@@ -508,15 +509,19 @@ export class TextInput {
     this.emit();
   }
 
-  private sync(): void {
+  /** `prev`: the field's value before this change (what we last saw). */
+  private sync(prev = this.seen): void {
     const raw = this.field.value;
     this.seen = raw;
     if (this.segment) {
       if (raw === '' && this.buffer === '') {
-        // Maybe a Backspace with nothing of this keyboard session's left to remove (the keyboard wrote
-        // its empty buffer over the mark), or maybe the keyboard clearing the field just before it
-        // writes the next letter. Only once the field has stayed empty for a moment is it a
-        // Backspace (see poll): a letter arriving meanwhile cancels it.
+        // Only the step from "just the mark" to empty is news: maybe a Backspace with nothing of this
+        // keyboard session's left to remove (the keyboard wrote its empty buffer over the mark), or
+        // maybe the keyboard clearing the field just before it writes the next letter. Once the field
+        // has stayed empty for a moment it is a Backspace (see settle); a letter meanwhile cancels it.
+        // A field that was already empty (a key coming up, the cursor moving, the last typed letter
+        // just removed) is nothing new: counting it again deleted a second character.
+        if (prev === '' || prev.split(MARK).join('') !== '') return;
         if (this.pendingBack === null) this.pendingBack = performance.now();
         this.log('field emptied: Backspace if it stays empty');
         return;
