@@ -510,6 +510,48 @@ async function immersive(browser) {
     refill.first && refill.after && refill.text === 'Walking helps',
     JSON.stringify(refill),
   );
+  // ?kbdebug trial: the paragraph put into the keyboard once it is up; kept if the keyboard edits it,
+  // back to the mark (nothing lost) if it writes over it
+  const trial = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const write = (f, v) => {
+      f.value = v;
+      f.dispatchEvent(new window.Event('input', { bubbles: true }));
+      return a.input.text;
+    };
+    a.input.fillTrial = true;
+    a.openComposer({ kind: 'new' }, 'Walking helps');
+    a.onComposer('type');
+    a.input.keyboardShown();
+    await wait(300);
+    const f = a.input.field;
+    const filled = f.value;
+    const edits = [write(f, 'Walking help'), write(f, 'Walking helpx')];
+    a.cancelComposer();
+    // a keyboard that wipes it: the next trial is not made on this page, so force one more by hand
+    a.input.trialDone = false;
+    a.openComposer({ kind: 'new' }, 'Walking helps');
+    a.onComposer('type');
+    a.input.keyboardShown();
+    await wait(300);
+    const g = a.input.field;
+    const wiped = write(g, '');
+    const mark = g.value === '\u200b';
+    const after = write(g, 'k');
+    a.cancelComposer();
+    a.input.fillTrial = false;
+    return { filled, edits, wiped, mark, after };
+  });
+  check(
+    'kbdebug trial: the paragraph goes into the open keyboard; edits of it are kept, a wipe goes back to the mark without losing a word',
+    trial.filled === 'Walking helps' &&
+      trial.edits.join('|') === 'Walking help|Walking helpx' &&
+      trial.wiped === 'Walking helps' &&
+      trial.mark &&
+      trial.after === 'Walking helpsk',
+    JSON.stringify(trial),
+  );
   const back = await page.evaluate(async () => {
     const a = window.netnote.app;
     a.openComposer({ kind: 'new' }, 'Walking helps');

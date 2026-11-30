@@ -425,7 +425,9 @@ export class NetNoteApp {
       };
       world.visibilityState.subscribe((v) => {
         this.input.debugNote(`session ${v}`);
+        if (v === VisibilityState.VisibleBlurred) this.input.keyboardShown();
       });
+      this.input.fillTrial = true;
       // outside the headset: a button to copy the whole log
       const btn = document.createElement('button');
       btn.textContent = '复制键盘日志';
