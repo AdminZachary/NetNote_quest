@@ -487,53 +487,31 @@ async function immersive(browser) {
   // Meta's documented behaviour: each time the system keyboard comes up it is a new editing session
   // whose every key writes its whole buffer over the field. Backspace with nothing typed in this
   // session still removes what was there before; the field is a one-line text input, as in Meta's sample.
-  // The paragraph is put into the keyboard, so that a keyboard that takes it as its own can edit (and
-  // Backspace) what was there before; one that writes over it instead is noticed on its first write,
-  // the text is put back, and from then on only what is typed goes in at the cursor.
-  const fill = await page.evaluate(async () => {
+  // On the device, a field left EMPTY gets nothing more from the system keyboard (only key-downs):
+  // after the last typed letter is taken back, the mark goes back in by itself
+  const refill = await page.evaluate(async () => {
     const a = window.netnote.app;
-    a.input.fillWorks = null;
     a.openComposer({ kind: 'new' }, 'Walking helps');
     a.onComposer('type');
     const f = a.input.field;
-    const filled = f.value;
-    const write = (v) => {
-      f.value = v;
-      f.dispatchEvent(new window.Event('input', { bubbles: true }));
-      return a.input.text;
-    };
-    const steps = [write('Walking help'), write('Walking hel'), write('Walking Xhel')];
-    const caret = a.input.caret;
-    const works = a.input.fillWorks;
+    const first = f.value;
+    f.value = 'x';
+    f.dispatchEvent(new window.Event('input', { bubbles: true }));
+    f.value = '';
+    f.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 500));
+    const after = f.value;
+    const text = a.input.text;
     a.cancelComposer();
-    // a keyboard starting from nothing: its first write throws the paragraph away
-    a.input.fillWorks = null;
-    a.openComposer({ kind: 'new' }, 'Walking helps');
-    a.onComposer('type');
-    const g = a.input.field;
-    const w2 = (v) => {
-      g.value = v;
-      g.dispatchEvent(new window.Event('input', { bubbles: true }));
-      return a.input.text;
-    };
-    const fallback = [w2(''), w2('!'), w2('! ok')];
-    const works2 = a.input.fillWorks;
-    a.cancelComposer();
-    return { filled, steps, caret, works, fallback, works2 };
+    return { first: first === '\u200b', after: after === '\u200b', text };
   });
   check(
-    'headset keyboard: the paragraph goes into the keyboard and its Backspace edits it; a keyboard that writes over it falls back without losing a word',
-    fill.filled === 'Walking helps' &&
-      fill.steps.join('|') === 'Walking help|Walking hel|Walking Xhel' &&
-      fill.caret === 9 &&
-      fill.works === true &&
-      fill.fallback.join('|') === 'Walking helps|Walking helps!|Walking helps! ok' &&
-      fill.works2 === false,
-    JSON.stringify(fill),
+    'headset keyboard: the field never stays empty (the mark comes back), and nothing is deleted by it',
+    refill.first && refill.after && refill.text === 'Walking helps',
+    JSON.stringify(refill),
   );
   const back = await page.evaluate(async () => {
     const a = window.netnote.app;
-    a.input.fillWorks = false;
     a.openComposer({ kind: 'new' }, 'Walking helps');
     a.onComposer('type');
     const f = a.input.field;
