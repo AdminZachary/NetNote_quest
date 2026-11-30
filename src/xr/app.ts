@@ -36,6 +36,7 @@ import { relatedFor } from '../core/insights/engine';
 import { bounds, layoutGraph, type LayoutNode } from '../core/layout/force';
 import type { Library } from '../app/library';
 import { reasonText, t } from '../app/i18n';
+import { KbUpload } from '../app/kb-upload';
 import { GraphView } from './graph/graph-view';
 import { RoomManipulator } from './interaction/manipulate';
 import { TextInput } from './keyboard/text-input';
@@ -410,9 +411,13 @@ export class NetNoteApp {
           /* storage full or blocked: the panel still shows it */
         }
       };
+      // and sent (what was typed hidden) to a relay, so it can be read without a cable
+      const upload = new KbUpload();
+      upload.start(saved.slice(-150));
       this.input.onDebug = (line) => {
         const t = `${++n} ${(performance.now() / 1000).toFixed(2)}s ${line}`;
         console.log('[kb]', t);
+        upload.push(t);
         for (let i = this.kbLog.length - 1; i > 0; i--) this.kbLog[i]!.text = this.kbLog[i - 1]!.text;
         if (this.kbLog[0]) this.kbLog[0].text = t;
         saved.push(t);
