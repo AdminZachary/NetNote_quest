@@ -46,15 +46,20 @@ export class Hint extends Surface {
     this.fade = 0;
     this.time = 0;
     this.mesh.visible = !!text;
-    this.demo.set(text && !this.controller ? this.gesture : 'none');
+    this.demo.set(this.ghost());
     this.invalidate();
+  }
+
+  /** The ghost hands under the card (not for a clap: the card's own drawing shows it, nothing floats on your desk). */
+  private ghost(): Gesture {
+    return this.text && !this.controller && this.gesture !== 'clap' ? this.gesture : 'none';
   }
 
   setController(on: boolean): void {
     if (on === this.controller) return;
     this.controller = on;
     // the ghost hands show hand movements; with controllers the card's own drawing shows the trigger
-    this.demo.set(this.text && !on ? this.gesture : 'none');
+    this.demo.set(this.ghost());
     this.invalidate();
   }
 

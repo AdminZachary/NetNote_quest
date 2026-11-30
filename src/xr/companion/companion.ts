@@ -183,6 +183,9 @@ export class Companion {
   private badgeN = -1;
   private anims: Anim[] = [];
   private time = 0;
+  /** how much it is running (0..1), and where in its stride */
+  private running = 0;
+  private stride = 0;
   private blinkAt = 2;
   private fade = 0;
   private readonly color = new Color(MOOD.idle.color);
@@ -323,8 +326,17 @@ export class Companion {
       return;
     }
     const first = this.group.position.lengthSq() === 0;
+    const was = this.group.position.clone();
     if (first) this.group.position.copy(at);
-    else this.group.position.lerp(at, follow(4, dt));
+    else {
+      // it runs to a new spot (at most 1.6 m/s) and settles into it gently
+      const to = at.clone().sub(this.group.position);
+      const d = to.length();
+      const step = Math.min(d * follow(6, dt), 1.6 * dt);
+      if (d > 1e-5) this.group.position.addScaledVector(to, step / d);
+    }
+    const speed = dt > 0 ? this.group.position.distanceTo(was) / dt : 0;
+    this.running = damp(this.running, reduced ? 0 : Math.min(1, speed / 0.5), 10, dt);
     this.group.scale.setScalar(size * (0.6 + 0.4 * this.fade));
     // face you, turning a little towards what it talks about
     // (blend directions, not points: a note far behind it must not turn its back on you)
@@ -355,6 +367,14 @@ export class Companion {
     let y = reduced ? 0 : Math.sin(this.time * 2.8) * 0.05;
     let rotY = 0;
     let rotZ = 0;
+    // running: quick little bounds, leaning into the run
+    if (this.running > 0.02) {
+      this.stride += dt * 15;
+      y += Math.abs(Math.sin(this.stride)) * 0.35 * this.running;
+      const v = this.group.position.clone().sub(was);
+      const side = v.dot(new Vector3().crossVectors(new Vector3(0, 1, 0), dir)) >= 0 ? 1 : -1;
+      rotZ += -0.3 * side * this.running;
+    }
     let coreS = 1 + (reduced ? 0 : 0.12 * this.level * Math.abs(Math.sin(this.time * 11)));
     let burst = 0;
     let pulseK = -1;

@@ -1282,12 +1282,24 @@ async function handsDirect(browser) {
     const d = pos.clone().sub(eye);
     const flat = Math.hypot(d.x, d.z);
     const left = (Math.atan2(fwd.x * d.z - fwd.z * d.x, fwd.x * d.x + fwd.z * d.z) * 180) / Math.PI;
-    return { immersive: a.immersive, body: [left, (Math.atan2(-d.y, flat) * 180) / Math.PI, d.length()] };
+    // look straight at it: it runs off out of your gaze
+    const Q = a.world.camera.quaternion.constructor;
+    const look = new Q().setFromUnitVectors(fwd.clone().set(0, 0, -1), d.clone().normalize());
+    const to = a.petSpotAt(eye, look, false, pos.clone());
+    const fled = (to.clone().sub(eye).normalize().angleTo(d.clone().normalize()) * 180) / Math.PI;
+    return { immersive: a.immersive, body: [left, (Math.atan2(-d.y, flat) * 180) / Math.PI, d.length()], fled };
   });
   check(
-    'in the headset the companion sits where a glance finds it: 15–35° to one side, 8–22° below the eyes, 0.6–1 m away',
-    fit.immersive && Math.abs(fit.body[0]) > 15 && Math.abs(fit.body[0]) < 35 && fit.body[1] > 8 && fit.body[1] < 22 && fit.body[2] > 0.6 && fit.body[2] < 1,
-    JSON.stringify(fit.body.map((x) => +x.toFixed(2))),
+    'in the headset the companion keeps out of your view: low on the left (20–50° aside, 20–40° below the eyes, 0.6–1 m), and runs off when you look at it',
+    fit.immersive &&
+      Math.abs(fit.body[0]) > 20 &&
+      Math.abs(fit.body[0]) < 50 &&
+      fit.body[1] > 20 &&
+      fit.body[1] < 40 &&
+      fit.body[2] > 0.6 &&
+      fit.body[2] < 1 &&
+      fit.fled > 20,
+    JSON.stringify({ body: fit.body.map((x) => +x.toFixed(2)), fled: +fit.fled.toFixed(1) }),
   );
   await page.evaluate(() => window.netnote.app.closeSearch?.());
   await page.waitForTimeout(300);

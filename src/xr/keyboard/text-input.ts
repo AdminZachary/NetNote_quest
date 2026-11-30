@@ -436,7 +436,8 @@ export class TextInput {
       // never holds the note, only what this keyboard session typed, spliced in at the cursor. It
       // starts out holding just the mark, so that a Backspace with nothing typed yet still changes
       // the field (the keyboard writes its empty buffer over the mark) and can be seen.
-      if (this.fillWorks !== false && !this.state.text.includes('\n')) {
+      // (an empty field keeps the mark: with nothing to put in, the proven way is the safe one)
+      if (this.fillWorks !== false && this.state.text !== '' && !this.state.text.includes('\n')) {
         // the paragraph goes into the keyboard, the cursor where it was: the keyboard edits it as its own
         this.segment = null;
         this.fill = true;

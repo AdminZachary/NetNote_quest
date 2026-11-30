@@ -1,12 +1,12 @@
 /**
- * A finger flick: the thumb holds the index finger back, then lets it go so the finger snaps out
+ * A finger flick: the thumb holds the middle finger back, then lets it go so the finger snaps out
  * (as you would flick a crumb off a table). Told apart from letting go of a pinch (the finger opens
  * slowly) and from swinging the whole hand (the wrist moves, the finger does not move against it).
  * Fed the hand's joints every frame.
  */
 import { Vector3 } from '@iwsdk/core';
 
-export const FLICK_JOINTS = ['wrist', 'thumb-tip', 'index-finger-metacarpal', 'index-finger-tip'] as const;
+export const FLICK_JOINTS = ['wrist', 'thumb-tip', 'middle-finger-metacarpal', 'middle-finger-tip'] as const;
 
 /** the fingertip must shoot out at least this fast against the wrist (m/s) */
 export const FLICK_SPEED = 1.2;

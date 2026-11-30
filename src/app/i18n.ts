@@ -59,7 +59,7 @@ const en = {
   noResults: 'No matching notes',
   keyboardHint: 'Quest keyboard, voice or Bluetooth keyboard · pinch the text to move the cursor',
   tipClap:
-    'Clap twice to bring your notes out (twice again puts them away) · flick a finger at a panel to blow it away · with controllers, tap them together twice',
+    'Clap twice to bring your notes out (twice again puts them away) · flick your middle finger off your thumb at a panel to blow it away · with controllers, tap them together twice',
   wakeHint: 'Clap twice to wake everything up · with controllers, tap them together twice (or press the trigger)',
   spread: 'Spread',
   zoom: 'Zoom',
@@ -376,7 +376,7 @@ const zh: Dict = {
   searchPlaceholder: '搜索笔记、#标签',
   noResults: '没有找到',
   keyboardHint: '可用 Quest 键盘、语音或蓝牙键盘输入 · 捏文字可移动光标',
-  tipClap: '拍两下手，展开你的星图（再拍两下收起）· 朝面板弹一下手指，它会散成光点关掉 · 用手柄时把两只手柄碰两下',
+  tipClap: '拍两下手，展开你的星图（再拍两下收起）· 拇指扣住中指朝面板弹一下，它会散成光点关掉 · 用手柄时把两只手柄碰两下',
   wakeHint: '拍两下手，唤醒整个空间 · 用手柄时把两只手柄碰两下（或按一下扳机）',
   spread: '展开',
   zoom: '缩放',

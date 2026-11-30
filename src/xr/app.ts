@@ -165,6 +165,16 @@ export interface AppOptions {
 
 /** the headset guide was finished on this device */
 const XR_TOUR = 'netnote.xrtour.v1';
+/**
+ * Where the companion may be in the headset, around you (az: degrees, negative = left; pitch: degrees
+ * from eye level; r: metres): low on the left, under the wall's first column and outside the graph,
+ * in the edge of your view, never in the middle of it, never in front of the reading shelf.
+ */
+const PET_SPOTS = [
+  { az: -30, pitch: -30, r: 0.85 },
+  { az: -46, pitch: -25, r: 0.9 },
+  { az: -24, pitch: -38, r: 0.8 },
+];
 
 const RAY_VERT = `
   varying float vT;
@@ -610,6 +620,9 @@ export class NetNoteApp {
     // the headset starts asleep, dark: two claps wake everything up and bring your notes out
     // (?graph in the address starts awake with them out, e.g. for tests and demos)
     const awake = /[?&]graph\b/.test(location.search);
+    // the menu bar starts folded away (left palm towards you + a quick pinch brings it out); ?graph
+    // (tests, demos) starts with everything out
+    this.setDockHidden(!awake);
     this.setGraphShown(awake, false);
     if (this.graphShown) {
       this.graph.playIntro();
@@ -724,7 +737,8 @@ export class NetNoteApp {
     this.updateConnect();
     this.updatePanelDrag();
     this.updateTouchReach();
-    if (this.dockHidden && this.immersive && !this.handsActive()) this.setDockHidden(false);
+    // controllers cannot make the palm gesture that opens the menu: with them it is always there
+    if (this.dockHidden && this.immersive && this.controllersActive()) this.setDockHidden(false);
     this.updateRays();
     this.updateWall(dt);
     this.updateWallBar(dt, eye, quat);
@@ -2208,13 +2222,27 @@ export class NetNoteApp {
       this.sleepers.set(obj, { show: obj.visible, at: Infinity });
       obj.visible = false;
     }
-    this.hint.show(t().wakeHint, '', 'clap');
+    this.hint.show(this.wakeHinted() ? '' : t().wakeHint, '', 'clap');
+  }
+
+  /** The "clap twice" guide is shown once on this device: after the first wake-up it is not needed. */
+  private wakeHinted(): boolean {
+    try {
+      return localStorage.getItem('netnote.woke') === '1';
+    } catch {
+      return false;
+    }
   }
 
   /** Two claps (or a trigger while asleep): the ring of light runs out and everything lights up. */
   wake(): void {
     if (!this.asleep) return;
     this.asleep = false;
+    try {
+      localStorage.setItem('netnote.woke', '1');
+    } catch {
+      /* fine: the guide shows again next time */
+    }
     const { pos: eye, quat } = this.headPose();
     const yaw = yawOf(quat);
     const reduced = reduceMotion();
@@ -2550,6 +2578,11 @@ export class NetNoteApp {
   }
 
   /** Are hands (not controllers) being tracked? */
+  private controllersActive(): boolean {
+    const session = this.world.session;
+    return !!session && [...session.inputSources].some((s) => !s.hand && !!s.gamepad);
+  }
+
   private handsActive(): boolean {
     const session = this.world.session;
     return !!session && [...session.inputSources].some((s) => !!s.hand);
@@ -2816,7 +2849,7 @@ export class NetNoteApp {
     ];
     const i = order.findIndex(([k]) => !this.tour[k]);
     if (!this.immersive) this.hint.show('');
-    else if (this.asleep) this.hint.show(tr.wakeHint, '', 'clap');
+    else if (this.asleep) this.hint.show(this.wakeHinted() ? '' : tr.wakeHint, '', 'clap');
     else if (i >= 0) this.hint.show(order[i]![1], `${i + 1}/${order.length}`, order[i]![2]);
     else if (this.tourFinishedAt && performance.now() - this.tourFinishedAt < 5000) this.hint.show(tr.xrTourDone);
     else this.hint.show('');
@@ -3252,26 +3285,56 @@ export class NetNoteApp {
     // fades away while you write, search or read the insights: it never covers what you work on
     const busyPanel = this.writing || this.search.mesh.visible || this.insightsPanel.mesh.visible;
     this.companion.shown = this.brain.enabled && !busyPanel ? 1 : 0;
-    // Its own spot, fitted to the body: front-left, low and near (24° left of where you face, 15° below
-    // eye level, 0.85 m away), so it sits in the edge of your view where a glance finds it, closer
-    // than anything you read (it never hides text, and its depth never fights a panel's), clear of the
-    // graph's centre, the reading shelf on the right and the wall's first column. In the headset it
-    // follows you lazily like the menu; on a flat screen it stays by the menu's left end.
+    // Out of your way, always: it lives low in the edge of your view, on the left, nearer than anything
+    // you read (it never hides text, its depth never fights a panel's), clear of the graph, the
+    // reading shelf and the wall. It runs from spot to spot now and then, and when your gaze comes
+    // near it (and it has nothing to say) it runs off out of it. On a flat screen it stays by the
+    // menu's left end.
     const size = 0.075;
     const at = new Vector3();
-    if (this.immersive) {
-      const a = this.dockYaw + (24 * Math.PI) / 180;
-      const pitch = (-15 * Math.PI) / 180;
-      const r = 0.85;
-      at.set(-Math.sin(a) * Math.cos(pitch) * r, Math.sin(pitch) * r, -Math.cos(a) * Math.cos(pitch) * r).add(eye);
-    } else {
+    if (this.immersive) this.petSpotAt(eye, quat, !!this.brain.speech, at);
+    else {
       this.dock.mesh.updateMatrixWorld();
       this.dock.mesh.localToWorld(at.set(-this.dock.widthM / 2 - size * 0.8, size * 0.2, 0.03));
     }
     const look = this.brain.focus[0] ? this.graph.worldPos(this.brain.focus[0]) : null;
     this.companion.setBadge(this.brain.waiting);
     this.companion.update(dt, at, eye, size * (this.immersive ? 1 : 1.25), this.brain.mood, this.brain.enabled ? this.brain.speech : null, reduced, look);
-    void quat;
+  }
+
+  /** where the companion is heading (index into PET_SPOTS, or -1: beside your gaze) and when it moves on */
+  private pet = { spot: 0, next: 0 };
+
+  /** The companion's spot in the headset (see updateCompanion); `talking` keeps it where you can read it. */
+  petSpotAt(eye: Vector3, quat: Quaternion, talking: boolean, out: Vector3): Vector3 {
+    const now = performance.now();
+    const gaze = FORWARD.clone().applyQuaternion(quat);
+    const place = (s: { az: number; pitch: number; r: number }, o: Vector3): Vector3 => {
+      const a = this.dockYaw - (s.az * Math.PI) / 180;
+      const p = (s.pitch * Math.PI) / 180;
+      return o.set(-Math.sin(a) * Math.cos(p) * s.r, Math.sin(p) * s.r, -Math.cos(a) * Math.cos(p) * s.r).add(eye);
+    };
+    const off = (o: Vector3): number => o.clone().sub(eye).normalize().angleTo(gaze);
+    const cur = this.pet.spot >= 0 ? place(PET_SPOTS[this.pet.spot]!, new Vector3()) : null;
+    const tooClose = !cur || (!talking && off(cur) < (20 * Math.PI) / 180);
+    if (tooClose || (!talking && now > this.pet.next)) {
+      // run: to the spot furthest from where you look (when your gaze came near), or to another one
+      const scored = PET_SPOTS.map((s, i) => ({ i, off: off(place(s, new Vector3())) }));
+      const pick = tooClose
+        ? scored.sort((x, y) => y.off - x.off)[0]!
+        : scored.filter((x) => x.i !== this.pet.spot && x.off > 0.45)[Math.floor(Math.random() * 2)];
+      if (pick) this.pet.spot = pick.off > (25 * Math.PI) / 180 ? pick.i : -1;
+      this.pet.next = now + 9000 + Math.random() * 8000;
+    }
+    if (this.pet.spot >= 0) return place(PET_SPOTS[this.pet.spot]!, out);
+    // looking right down at its spots: it waits off to the side of your gaze instead
+    const side = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), (42 * Math.PI) / 180);
+    return out
+      .copy(gaze)
+      .applyQuaternion(side)
+      .multiplyScalar(0.85)
+      .add(eye)
+      .setY(eye.y + gaze.y * 0.85 - 0.12);
   }
 
   private onCompanion(id: SpeechButton): void {
