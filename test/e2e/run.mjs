@@ -283,6 +283,7 @@ async function immersive(browser) {
   await page.waitForTimeout(600);
   const hint = await page.evaluate(() => window.netnote.app.hint.text);
   check('first-run tour starts in the headset', hint.length > 0, hint);
+  check('in VR (no passthrough) the hands keep their outline, the only way to see them', await page.evaluate(() => window.netnote.app.handOutline));
 
   await aim(page, 'Memory.md');
   await page.waitForTimeout(500);
@@ -1077,6 +1078,8 @@ async function mixedReality(browser) {
     };
   });
   check('mixed reality shows your room (passthrough, no sky)', r.blend === 'alpha-blend' && !r.sky, r.blend);
+  const handLook = await page.evaluate(() => window.netnote.app.handOutline);
+  check('mixed reality: your real hands, no outline drawn around them (they still hide what is behind them)', handLook === false, String(handLook));
   check(
     'a real desk and wall are found, but the graph stays straight ahead and the wall on your left (they never overlap)',
     !!r.table && !!r.wall && Math.abs(r.ahead) < 12 && r.dist > 2 && Math.abs(r.radius - 1.3) < 0.01 && Math.abs(r.wallTurn) < 0.01,

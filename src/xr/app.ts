@@ -31,6 +31,7 @@ import {
   type Entity,
   type Object3D,
   type World,
+  outlineMaterial,
 } from '@iwsdk/core';
 import { relatedFor } from '../core/insights/engine';
 import { bounds, layoutGraph, type LayoutNode } from '../core/layout/force';
@@ -657,6 +658,10 @@ export class NetNoteApp {
     const passthrough = blend === 'alpha-blend' || blend === 'additive';
     this.env.visible = !passthrough;
     this.graph.setPassthrough(passthrough);
+    // In mixed reality you see your own hands: no drawn outline around them. The hand's invisible
+    // depth shape stays, so panels and stars behind your real hand are still hidden by it. (In VR the
+    // real hands are not visible, so the outline is what shows them there.)
+    outlineMaterial.visible = !passthrough;
     this.territories.passthrough = passthrough;
     this.room = { mixed: passthrough, table: null, wall: null, searchUntil: performance.now() + 10000, nextLook: 0 };
     this.flows.setPassthrough(passthrough);
@@ -1383,6 +1388,11 @@ export class NetNoteApp {
   }
 
   /** Is a writing panel (the writing card or the note editor) open? */
+  /** Is the outline drawn around tracked hands? (Not in mixed reality: you see your real hands.) */
+  get handOutline(): boolean {
+    return outlineMaterial.visible;
+  }
+
   get writing(): boolean {
     return this.composer.mesh.visible || this.editor.mesh.visible;
   }
