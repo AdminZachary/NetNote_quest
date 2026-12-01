@@ -859,6 +859,172 @@ async function wall(browser) {
   await ctx.close();
 }
 
+/** Several cards in the air: edge to edge snapping, a deck, bringing a card from behind to the front. */
+async function cardsInAir(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  await page.click('[data-testid=enter-vr]');
+  await page.waitForFunction(() => window.netnote.world.visibilityState.value !== 'non-immersive', null, { timeout: 20000 });
+  await page.evaluate(() => {
+    window.IWER_DEVICE.controlMode = 'programmatic';
+    window.IWER_DEVICE.primaryInputMode = 'hand';
+  });
+  await page.waitForTimeout(800);
+  // the reading card comes out to the right of where you look NOW (turned 40° to the left here)
+  const read = await page.evaluate(async () => {
+    const { app, world } = window.netnote;
+    const t = (40 * Math.PI) / 360;
+    window.IWER_DEVICE.quaternion.set(0, Math.sin(t), 0, Math.cos(t));
+    await new Promise((res) => setTimeout(res, 300));
+    app.select('Walking.md');
+    await new Promise((res) => setTimeout(res, 1600));
+    const c = app.cards.find((x) => x.path === 'Walking.md');
+    const eye = world.camera.getWorldPosition(c.mesh.position.clone());
+    const fwd = world.camera.getWorldDirection(c.mesh.position.clone()).setY(0).normalize();
+    const d = c.mesh.position.clone().sub(eye);
+    const flat = Math.hypot(d.x, d.z);
+    // degrees to the right of where you look, degrees below the eyes, metres away
+    const right = (Math.atan2(fwd.x * d.z - fwd.z * d.x, fwd.x * d.x + fwd.z * d.z) * 180) / Math.PI;
+    const out = { right, below: (Math.atan2(-d.y, flat) * 180) / Math.PI, dist: flat, shown: !!c };
+    app.closeCard(c);
+    window.IWER_DEVICE.quaternion.set(0, 0, 0, 1);
+    await new Promise((res) => setTimeout(res, 300));
+    return out;
+  });
+  check(
+    'a note opens in a card to the right of where you look now (15–30°), a little below your eyes, at reading distance',
+    read.shown && read.right > 15 && read.right < 30 && read.below > 4 && read.below < 14 && read.dist > 0.9 && read.dist < 1.3,
+    JSON.stringify(read),
+  );
+  const r = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const open = async (path) => {
+      app.select(path);
+      await wait(400);
+      return app.cards.find((c) => c.path === path);
+    };
+    const V = app.home.position.constructor;
+    // in the frame of card `o` (x right, y up, z towards you)
+    const local = (o, p) => p.clone().sub(o.mesh.position).applyQuaternion(o.mesh.quaternion.clone().invert());
+    const place = (c, o, x, y, z) => {
+      c.mesh.position.copy(new V(x, y, z).applyQuaternion(o.mesh.quaternion).add(o.mesh.position));
+      app.moved.add(c);
+      app.placeCard(c);
+    };
+    const a = await open('Sleep.md');
+    a.mesh.position.add(new V(0, 0.1, 0));
+    app.moved.add(a);
+    app.placeCard(a); // let go somewhere: it stays
+    const b = await open('Memory.md');
+    const kept = app.cards.includes(a) && a !== b;
+    place(b, a, a.widthM + 0.05, 0.03, 0.08); // let go near its right edge
+    await wait(150);
+    const pulling = local(a, b.mesh.position).x; // on its way, with a little overshoot
+    await wait(500);
+    const side = local(a, b.mesh.position);
+    const sameTurn = b.mesh.quaternion.angleTo(a.mesh.quaternion);
+    // two more let go right over A: a deck, the last one in front
+    const c = await open('Caffeine.md');
+    place(c, a, 0.04, -0.03, 0.05);
+    const d = await open('Habits.md');
+    place(d, a, -0.02, 0.02, 0.06);
+    await wait(900);
+    const deck = app.decks.of(a)?.cards.map((x) => x.path);
+    const behind = local(d, a.mesh.position);
+    const dimmed = a.mesh.material.opacity;
+    const aScale = a.mesh.scale.x;
+    // a button on a card behind does nothing (only bringing it to the front does)
+    app.onCard(c, 'close');
+    const stillOpen = app.cards.includes(c);
+    // bring A (at the back) to the front: drawn up out of the deck, then down in front
+    const slotY = local(d, a.mesh.position).y;
+    app.bringToFront(a);
+    // halfway through (the clock is set there, so a slow test browser cannot miss the moment)
+    const tw = app.cardTween.get(a);
+    tw.t0 = performance.now() - 250;
+    app.updateDecks(0, false);
+    const tNow = (performance.now() - tw.t0) / 500;
+    const midY = local(d, a.mesh.position).y;
+    await wait(900);
+    const after = app.decks.of(a)?.cards.map((x) => x.path);
+    const front = app.decks.of(a).base.p.distanceTo(a.mesh.position);
+    const dBehind = local(a, d.mesh.position);
+    return {
+      kept,
+      pulling,
+      side: [side.x, side.y, side.z],
+      sameTurn,
+      w: a.widthM,
+      h: a.heightM,
+      deck,
+      behind: [behind.y, behind.z],
+      dimmed,
+      aScale,
+      stillOpen,
+      slotY,
+      midY,
+      tNow,
+      after,
+      front,
+      dBehind: [dBehind.y, dBehind.z],
+      selected: app.graph.selected,
+    };
+  });
+  check('a card let go in the air stays, and the next note opens in a new card', r.kept, JSON.stringify(r.kept));
+  check(
+    'let go near the edge of another card, it is drawn edge to edge (a slight overshoot), level and in the same plane',
+    r.pulling > r.w && Math.abs(r.side[0] - (r.w + 0.014)) < 0.003 && Math.abs(r.side[1]) < 0.003 && Math.abs(r.side[2]) < 0.003 && r.sameTurn < 0.01,
+    JSON.stringify({ pulling: r.pulling, side: r.side, turn: r.sameTurn }),
+  );
+  check(
+    'let go over a card, it goes on a deck: front one clear, the ones behind step back and up (their titles show), smaller and dimmer',
+    r.deck?.join() === 'Habits.md,Caffeine.md,Sleep.md' && r.behind[0] > 0.05 && r.behind[1] < -0.04 && r.aScale < 0.97 && r.dimmed < 0.8,
+    JSON.stringify({ deck: r.deck, behind: r.behind, scale: r.aScale, dim: r.dimmed }),
+  );
+  check('a button on a card behind in a deck does nothing', r.stillOpen);
+  check(
+    'picking a card behind draws it out over the deck and brings it to the front; the front one sinks back',
+    r.midY > r.slotY + r.h * 0.3 &&
+      r.after?.join() === 'Sleep.md,Habits.md,Caffeine.md' &&
+      r.front < 0.005 &&
+      r.dBehind[0] > 0.02 &&
+      r.dBehind[1] < -0.02 &&
+      r.selected === 'Sleep.md',
+    JSON.stringify({ h: r.h, slotY: r.slotY, midY: r.midY, tNow: r.tNow, after: r.after, front: r.front, dBehind: r.dBehind, selected: r.selected }),
+  );
+  // with the hand: point at the title strip that shows of the card at the back, and pinch
+  const strip = await page.evaluate(() => {
+    const { app } = window.netnote;
+    const c = app.decks.decks[0].cards[2];
+    const target = c.mesh.localToWorld(c.mesh.position.clone().set(0, c.heightM / 2 - 0.012, 0));
+    const V = target.constructor;
+    const Q = c.mesh.quaternion.constructor;
+    const hand = window.IWER_DEVICE.hands.right;
+    const from = new V(0.15, 1.35, -0.25);
+    hand.position.set(from.x, from.y, from.z);
+    const q = new Q().setFromUnitVectors(new V(0, 0, -1), target.clone().sub(from).normalize());
+    hand.quaternion.set(q.x, q.y, q.z, q.w);
+    return { path: c.path };
+  });
+  await page.waitForTimeout(400);
+  await pinch(page, 1);
+  await page.waitForTimeout(150);
+  await pinch(page, 0);
+  await page.waitForTimeout(900);
+  const clicked = await page.evaluate(() => window.netnote.app.decks.decks[0]?.cards.map((x) => x.path));
+  check(
+    'clicking the title strip of a card at the back brings it to the front',
+    clicked?.[0] === strip.path && clicked.length === 3,
+    JSON.stringify({ strip, clicked }),
+  );
+  check('no page errors (cards in the air)', errors.length === 0, errors[0]);
+  await ctx.close();
+}
+
 async function insights(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
   const page = await ctx.newPage();
@@ -1848,15 +2014,10 @@ const server = process.env.E2E_URL ? null : await createServer({ server: { port:
 await server?.listen();
 const browser = await launch();
 try {
-  await firstRun(browser);
-  await desktop(browser);
-  await immersive(browser);
-  await wall(browser);
-  await insights(browser);
-  await editing(browser);
-  await explore(browser);
-  await mixedReality(browser);
-  await handsDirect(browser);
+  const all = { firstRun, desktop, immersive, wall, cardsInAir, insights, editing, explore, mixedReality, handsDirect };
+  // E2E_ONLY=wall,cardsInAir runs just those scenarios (while working on them)
+  const only = process.env.E2E_ONLY?.split(',');
+  for (const [name, run] of Object.entries(all)) if (!only || only.includes(name)) await run(browser);
 } catch (e) {
   check('scenario ran to the end', false, e instanceof Error ? e.message : String(e));
 } finally {

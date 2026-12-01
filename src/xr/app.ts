@@ -32,6 +32,7 @@ import {
   type Object3D,
   type World,
   outlineMaterial,
+  Euler,
 } from '@iwsdk/core';
 import { relatedFor } from '../core/insights/engine';
 import { bounds, layoutGraph, type LayoutNode } from '../core/layout/force';
@@ -78,6 +79,7 @@ import {
 import { WallView, type Ribbon } from './wall/wall-view';
 import { TAG_H, WallTag } from './wall/wall-tag';
 import { WallBar } from './wall/wall-bar';
+import { Decks, easeInOutCubic, easeOutBack, FLIP_SECONDS, flipPath, flipTilt, SNAP_SECONDS, snapTo, stackSlot, type CardPose, type Snap } from './cards/stack';
 import { HANDLE_SPOT, moveWall, WallHandle } from './wall/wall-handle';
 import { Territories } from './overview/territories';
 import { MiniMap, MINI_R } from './overview/minimap';
@@ -219,7 +221,13 @@ export class NetNoteApp {
   readonly companion = new Companion();
   readonly brain: CompanionBrain;
   /** card motion: where each shelf card is gliding to, when it appeared, when its note changed */
-  private motion = new Map<NoteCard, { goal: Vector3; born: number; swap: number }>();
+  private motion = new Map<NoteCard, { goal: Vector3; born: number; swap: number; face?: Vector3 }>();
+  /**
+   * Where you were and which way you faced when you last opened a note in the headset: the reading
+   * card comes out to the right of THAT view (not of where you stood at the start), a little below
+   * your eyes, at reading distance.
+   */
+  private readAt: Home | null = null;
   /** cards arriving out of their star and leaving back into it */
   readonly materializer = new Materializer();
   /** the finger lens: thumb and index curled into a ring and held up to the eye shows hidden links */
@@ -317,6 +325,16 @@ export class NetNoteApp {
   private writeMode: WriteMode | null = null;
   private pinned = new Set<string>();
   private moved = new Set<NoteCard>();
+  /** cards stacked into decks (front first) */
+  readonly decks = new Decks<NoteCard>();
+  /** cards gliding into place: snapping edge to edge or onto a deck, or drawn out to a deck's front */
+  private cardTween = new Map<NoteCard, { kind: 'snap' | 'flip'; t0: number; from: Vector3; fromQ: Quaternion; fromScale: number; to: CardPose }>();
+  /** a card behind in a deck that a pointer went down on (it comes to the front when let go) */
+  private deckPick: { pointerId: number; card: NoteCard } | null = null;
+  /** the card brought to the front just now, and when (its buttons wait a moment: the same tap) */
+  private fronted: { card: NoteCard; at: number } | null = null;
+  /** what the carried card would snap to if let go now (for the sound when it first catches) */
+  private snapHint: NoteCard | null = null;
   private tour = { clap: false, read: false, map: false, move: false, connect: false, wall: false, insights: false, menu: false };
   private tourFinishedAt = 0;
   private immersive = false;
@@ -723,6 +741,9 @@ export class NetNoteApp {
     this.wallSig = '';
     this.fitGraph();
     this.moved.clear();
+    this.decks.clear();
+    this.cardTween.clear();
+    this.readAt = null;
     this.layoutCards(true);
     this.placeDock(true);
   }
@@ -740,6 +761,7 @@ export class NetNoteApp {
     this.graph.update(this.world.camera, dt);
     this.followLazily(eye, quat);
     this.animateCards(dt, reduced);
+    this.updateDecks(dt, reduced);
     this.materializer.update();
     this.shatter.update();
     for (const s of [this.dock, this.tools, this.composer, this.editor, this.search, this.insightsPanel, this.wallBar, ...this.cards, ...this.tags]) {
@@ -1053,6 +1075,10 @@ export class NetNoteApp {
     }
     const m = this.motion.get(c);
     if (m && c.path !== path) m.swap = performance.now();
+    if (changing && !card && this.immersive && !this.moved.has(c)) {
+      const head = this.headPose();
+      this.readAt = { position: head.pos, yaw: yawOf(head.quat) };
+    }
     if (!card) this.brain.opened({ path, name: view.note.name, backlinks: view.backlinks.length }, performance.now());
     c.show({
       view,
@@ -1125,6 +1151,8 @@ export class NetNoteApp {
     const i = this.cards.indexOf(c);
     if (i >= 0) this.cards.splice(i, 1);
     this.moved.delete(c);
+    this.decks.remove(c);
+    this.cardTween.delete(c);
     this.hoveredCards.delete(c);
     this.zoom.delete(c);
     this.motion.delete(c);
@@ -1145,6 +1173,7 @@ export class NetNoteApp {
     const pinned = shelf.filter((c) => this.pinned.has(c.path ?? ''));
     const slots: [NoteCard, number][] = [];
     if (active[0]) slots.push([active[0], s.activeAz]);
+    const readAt = this.readAt ?? this.home;
     pinned.forEach((c, i) => {
       const k = Math.floor(i / 2) + 1;
       const az = i % 2 === 0 ? s.activeAz + k * (s.cardDeg + 3) : s.activeAz - k * (s.cardDeg + 3) - 4;
@@ -1152,19 +1181,26 @@ export class NetNoteApp {
     });
     for (const [c, az] of slots) {
       if (this.moved.has(c)) continue;
-      const p = shelfPoint(this.home, az, -s.drop, s.radius);
-      this.motion.get(c)?.goal.copy(p);
+      // the reading card to the right of your view when you opened it; kept ones fan out from home
+      const from = c === active[0] ? readAt : this.home;
+      const p = shelfPoint(from, az, -s.drop, s.radius);
+      const m = this.motion.get(c);
+      m?.goal.copy(p);
+      if (m) m.face = from.position.clone();
       if (snap || !c.mesh.userData.placed) {
         c.mesh.position.copy(p);
         c.mesh.userData.placed = true;
       }
-      faceTowards(c.mesh, this.home.position);
+      faceTowards(c.mesh, from.position);
     }
   }
 
   private onCard(card: NoteCard, id: string, data: string | undefined): void {
     const path = card.path;
     if (!path) return;
+    // a card behind in a deck only comes to the front; the tap that brought it does nothing more
+    if (this.decks.isBehind(card)) return;
+    if (this.fronted?.card === card && performance.now() - this.fronted.at < 350) return;
     if (id !== 'path') this.stopAutoTour();
     switch (id) {
       case 'close':
@@ -1237,8 +1273,18 @@ export class NetNoteApp {
   private bindPanelDrag(s: Surface): void {
     const m = s.mesh as unknown as { addEventListener(t: string, f: (e: XRPointerEvent) => void): void };
     m.addEventListener('pointerdown', (e) => {
+      // a card behind in a deck: only its top strip shows, and picking it brings it to the front
+      if (s instanceof NoteCard && this.decks.isBehind(s)) {
+        this.deckPick = { pointerId: e.pointerId, card: s };
+        return;
+      }
       // the top strip is the handle (taller on the wall, where cards hang at half size)
       if (!e.uv || e.uv.y < (s instanceof NoteCard && this.onWall.has(s) ? 0.8 : 0.9)) return;
+      // taking the front card of a deck takes it off the deck
+      if (s instanceof NoteCard) {
+        this.decks.remove(s);
+        this.cardTween.delete(s);
+      }
       const origin = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
       this.panelDrag = {
         pointerId: e.pointerId,
@@ -1255,6 +1301,12 @@ export class NetNoteApp {
       if (this.panelDrag?.pointerId === e.pointerId) this.lastPointer.set(e.pointerId, e);
     });
     m.addEventListener('pointerup', (e) => {
+      if (this.deckPick?.pointerId === e.pointerId) {
+        const c = this.deckPick.card;
+        this.deckPick = null;
+        if (c === s) this.bringToFront(c);
+        return;
+      }
       if (this.panelDrag?.pointerId === e.pointerId) {
         s.mesh.releasePointerCapture(e.pointerId);
         const d = this.panelDrag;
@@ -1291,6 +1343,17 @@ export class NetNoteApp {
     if (target.distanceTo(d.surface.mesh.position) > 0.01 && d.surface instanceof NoteCard) this.moved.add(d.surface);
     d.surface.mesh.position.lerp(target, 0.5);
     faceTowards(d.surface.mesh, this.headPose().pos);
+    // near another card it is drawn towards where it would snap, turning to lie in its plane
+    if (d.surface instanceof NoteCard && !this.wallGeo.inZone(this.locateOnWall(target))) {
+      const snap = this.findSnap(d.surface, target);
+      if (snap) {
+        d.surface.mesh.position.lerp(snap.pose.p, 0.35);
+        d.surface.mesh.quaternion.slerp(snap.pose.q, 0.6);
+      }
+      const other = snap?.other ?? null;
+      if (other && other !== this.snapHint) this.sound.play('hover', snap!.pose.p, this.world.session);
+      this.snapHint = other;
+    }
     const now = performance.now();
     const ms = now - d.lastT;
     if (ms >= 8) {
@@ -1696,6 +1759,8 @@ export class NetNoteApp {
     this.onWall.set(card, this.wallGeo.settle(spot ?? this.wallGeo.nextFree(others) ?? { az: -40, h: 0 }, others));
     this.pinned.delete(path);
     this.moved.delete(card);
+    this.decks.remove(card);
+    this.cardTween.delete(card);
     this.showCard(path, card);
     this.wallChanged();
     this.tourDone('wall');
@@ -1731,7 +1796,136 @@ export class NetNoteApp {
       this.moved.add(card);
       if (card.path) this.showCard(card.path, card);
       this.wallChanged();
+    } else this.placeCard(card);
+  }
+
+  // ---------- cards in the air: snapping edge to edge, decks, bring to front ----------
+
+  /** The pose of a card (or, for the front of a deck, of the deck). */
+  private poseOf(c: NoteCard): CardPose {
+    const d = this.decks.of(c);
+    if (d && d.cards[0] === c) return d.base;
+    return { p: c.mesh.position.clone(), q: c.mesh.quaternion.clone() };
+  }
+
+  /** What a card at `p` would snap to among the other cards in the air (the nearest that takes it). */
+  private findSnap(card: NoteCard, p: Vector3): (Snap & { other: NoteCard }) | null {
+    let best: (Snap & { other: NoteCard }) | null = null;
+    let bestD = Infinity;
+    for (const o of this.cards) {
+      if (o === card || !o.mesh.visible || this.onWall.has(o) || this.decks.isBehind(o) || this.cardTween.get(o)?.kind === 'flip') continue;
+      const pose = this.poseOf(o);
+      const snap = snapTo(p, card.widthM, card.heightM, pose, o.widthM, o.heightM);
+      const dist = pose.p.distanceTo(p);
+      if (snap && dist < bestD) {
+        best = { ...snap, other: o };
+        bestD = dist;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * A card let go in the air: it stays there (so you can keep several open), drawn edge to edge to a
+   * card it was let go next to, or onto a deck when let go right over a card.
+   */
+  private placeCard(card: NoteCard): void {
+    this.snapHint = null;
+    const snap = this.findSnap(card, card.mesh.position);
+    // a tap on the handle that did not move it leaves it as it was
+    if (!snap && !this.moved.has(card)) {
+      card.mesh.scale.setScalar(1);
+      return;
+    }
+    if (snap?.kind === 'stack') this.decks.put(card, snap.other, this.poseOf(snap.other));
+    else this.decks.remove(card);
+    if (snap) {
+      this.cardTween.set(card, {
+        kind: 'snap',
+        t0: performance.now(),
+        from: card.mesh.position.clone(),
+        fromQ: card.mesh.quaternion.clone(),
+        fromScale: card.mesh.scale.x,
+        to: snap.pose,
+      });
+      this.sound.play(snap.kind === 'stack' ? 'pin' : 'link', snap.pose.p, this.world.session);
+      if (snap.kind === 'stack') this.graph.setSelected(card.path);
     } else card.mesh.scale.setScalar(1);
+    // kept where it is: opening another note brings out a new card
+    this.moved.add(card);
+    if (card.path && !this.pinned.has(card.path)) {
+      this.pinned.add(card.path);
+      this.showCard(card.path, card);
+    }
+    if (snap && !this.pinned.has(snap.other.path ?? '') && snap.other.path) {
+      this.pinned.add(snap.other.path);
+      this.moved.add(snap.other);
+      this.showCard(snap.other.path, snap.other);
+    }
+  }
+
+  /** A card behind in a deck is drawn out, rises over the deck and comes down in front. */
+  bringToFront(card: NoteCard): void {
+    if (!this.decks.front(card)) return;
+    this.cardTween.set(card, {
+      kind: 'flip',
+      t0: performance.now(),
+      from: card.mesh.position.clone(),
+      fromQ: card.mesh.quaternion.clone(),
+      fromScale: card.mesh.scale.x,
+      to: this.decks.of(card)!.base,
+    });
+    this.fronted = { card, at: performance.now() };
+    this.sound.play('whoosh', card.mesh.position, this.world.session);
+    if (card.path) this.graph.setSelected(card.path);
+  }
+
+  /** Decks keep their order (the ones behind glide back into their slots), and tweens play out. */
+  private updateDecks(dt: number, reduced: boolean): void {
+    const now = performance.now();
+    const k = reduced ? 1 : follow(MOTION.glide * 1.6, dt);
+    for (const d of this.decks.decks) {
+      d.cards.forEach((c, i) => {
+        if (this.cardTween.has(c) || this.panelDrag?.surface === c) return;
+        const slot = stackSlot(d.base, i, c.heightM);
+        c.mesh.position.lerp(slot.p, k);
+        c.mesh.quaternion.slerp(slot.q, k);
+        c.mesh.scale.setScalar(c.mesh.scale.x + (slot.scale - c.mesh.scale.x) * k);
+        c.mesh.material.opacity += (slot.dim - c.mesh.material.opacity) * k;
+        c.glass?.setArrival(0, 1);
+        c.mesh.renderOrder = 10 - Math.min(i, 9) * 0.1;
+      });
+    }
+    for (const [c, tw] of this.cardTween) {
+      const t = Math.min(1, (now - tw.t0) / 1000 / (tw.kind === 'flip' ? FLIP_SECONDS : SNAP_SECONDS));
+      const done = reduced || t >= 1;
+      if (tw.kind === 'snap') {
+        const e = done ? 1 : easeOutBack(t);
+        const d = this.decks.of(c);
+        const to = d ? stackSlot(d.base, d.cards.indexOf(c), c.heightM).p : tw.to.p;
+        c.mesh.position.copy(tw.from).lerp(to, e);
+        c.mesh.quaternion.copy(tw.fromQ).slerp(tw.to.q, Math.min(1, e));
+        c.mesh.scale.setScalar(tw.fromScale + (1 - tw.fromScale) * Math.min(1, e));
+      } else {
+        const e = done ? 1 : easeInOutCubic(t);
+        flipPath(tw.from, tw.to.p, tw.to, c.heightM, e, c.mesh.position);
+        const tilt = flipTilt(e);
+        c.mesh.quaternion.copy(tw.fromQ).slerp(tw.to.q, e);
+        c.mesh.quaternion.multiply(new Quaternion().setFromEuler(new Euler(tilt.x, 0, tilt.z)));
+        c.mesh.scale.setScalar(tw.fromScale + (1 - tw.fromScale) * e);
+        c.mesh.material.opacity += (1 - c.mesh.material.opacity) * Math.min(1, e * 1.5);
+        c.mesh.renderOrder = 14; // over the deck while it is drawn out
+      }
+      c.mesh.material.transparent = true;
+      if (done) {
+        this.cardTween.delete(c);
+        if (!this.decks.of(c)) {
+          c.mesh.position.copy(tw.to.p);
+          c.mesh.quaternion.copy(tw.to.q);
+          c.mesh.scale.setScalar(1);
+        }
+      }
+    }
   }
 
   /** Bring a note into a wall group (a missing piece, or an answer you just wrote). */
@@ -2969,11 +3163,11 @@ export class NetNoteApp {
     const dragging = this.panelDrag?.surface;
     for (const c of this.cards) {
       const m = this.motion.get(c);
-      if (!m || this.onWall.has(c) || c === dragging) continue;
+      if (!m || this.onWall.has(c) || c === dragging || this.decks.of(c) || this.cardTween.has(c)) continue;
       if (!this.moved.has(c) && c.mesh.userData.placed) {
         if (reduced) c.mesh.position.copy(m.goal);
         else c.mesh.position.lerp(m.goal, follow(MOTION.glide, dt));
-        faceTowards(c.mesh, this.home.position);
+        faceTowards(c.mesh, m.face ?? this.home.position);
       }
       const age = (now - m.born) / 1000;
       const arriving = this.materializer.arrivalAge(c.mesh);
