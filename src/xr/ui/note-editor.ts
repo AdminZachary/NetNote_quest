@@ -2,8 +2,9 @@
  * Editing a note in the headset, one block at a time (a paragraph, heading, list or code block):
  *   - pinch a block in the list (or step with ◀ ▶) to choose it; its text comes up in the box;
  *   - pinch the box to type with the Quest keyboard (or voice); the pinch puts the cursor where it
- *     landed, and the keyboard's own cursor works too, so text goes in (or out) anywhere;
- *     ⌫ removes the word before the cursor, "Clear" empties the block so you can say it again;
+ *     landed, ← → move it a character, so text goes in (or out) anywhere in what was already there;
+ *     ⌫ removes the character before the cursor (hold it to keep going), "Word" the word before it,
+ *     "Clear" empties the block so you can say it again;
  *   - "+ Below" starts a new block after this one, "Delete" removes it;
  *   - Save writes the note; nothing changes until you do.
  * Placed like the writing card (low and close, where the keyboard appears) but taller.
@@ -95,7 +96,7 @@ export class NoteEditor extends Surface {
     ctx.fillText(tr.blockOf(m.index + 1, m.blocks.length), PAD, 118);
 
     // the chosen block: pinch to type
-    const box = { x: PAD, y: 146, w: W - PAD * 2, h: 330 };
+    const box = { x: PAD, y: 146, w: W - PAD * 2, h: 282 };
     roundRect(ctx, box.x, box.y, box.w, box.h, 24);
     ctx.fillStyle = this.isHover('type') ? 'rgba(94,231,255,0.10)' : 'rgba(255,255,255,0.05)';
     ctx.fill();
@@ -105,33 +106,44 @@ export class NoteEditor extends Surface {
     this.hit({ id: 'type', ...box });
     ctx.font = font(34, 400);
     if (m.text) {
-      this.textBox.draw(ctx, box, m.text, m.caret, this.caretOn && m.keyboardOpen);
+      // the cursor shows all the time (it blinks while the keyboard is up), so you see where typing goes
+      this.textBox.draw(ctx, box, m.text, m.caret, this.caretOn || !m.keyboardOpen);
     } else {
       ctx.fillStyle = COLORS.textFaint;
       ctx.fillText(tr.typeHere, box.x + 24, box.y + 38);
     }
 
-    // block tools
-    const tools: [string, string, 'ghost' | 'danger' | 'gold'][] = [
-      ['prev', '◀', 'ghost'],
-      ['next', '▶', 'ghost'],
-      ['word', '⌫', 'ghost'],
-      ['clear', tr.clearBlock, 'ghost'],
-      ['below', tr.addBelow, 'gold'],
-      ['remove', tr.removeBlock, 'danger'],
+    // the text: cursor and deleting; then the blocks
+    type Tool = [string, string, 'ghost' | 'danger' | 'gold'];
+    const rows: Tool[][] = [
+      [
+        ['left', '←', 'ghost'],
+        ['right', '→', 'ghost'],
+        ['back', '⌫', 'ghost'],
+        ['word', tr.deleteWord, 'ghost'],
+        ['clear', tr.clearBlock, 'ghost'],
+      ],
+      [
+        ['prev', '◀', 'ghost'],
+        ['next', '▶', 'ghost'],
+        ['below', tr.addBelow, 'gold'],
+        ['remove', tr.removeBlock, 'danger'],
+      ],
     ];
-    let x = PAD;
-    for (const [id, label, style] of tools) {
-      ctx.font = font(30, 600);
-      const w = label.length <= 2 ? 96 : ctx.measureText(label).width + 52;
-      const r = { x, y: 500, w, h: 74 };
-      drawButton(ctx, r, label, style, this.isHover(id), label.length <= 2 ? 38 : 30);
-      this.hit({ id, ...r });
-      x += w + 14;
-    }
+    rows.forEach((tools, row) => {
+      let x = PAD;
+      for (const [id, label, style] of tools) {
+        ctx.font = font(30, 600);
+        const w = label.length <= 2 ? 104 : ctx.measureText(label).width + 52;
+        const r = { x, y: 446 + row * 84, w, h: 72 };
+        drawButton(ctx, r, label, style, this.isHover(id), label.length <= 2 ? 38 : 30);
+        this.hit({ id, ...r });
+        x += w + 14;
+      }
+    });
     ctx.font = font(24, 400);
     ctx.fillStyle = COLORS.textFaint;
-    ctx.fillText(fit(ctx, tr.editHint, W - PAD * 2), PAD, 610);
+    ctx.fillText(fit(ctx, tr.editHint, W - PAD * 2), PAD, 624);
 
     // every block of the note: pinch one to edit it
     const listH = LIST_BOTTOM - LIST_TOP;

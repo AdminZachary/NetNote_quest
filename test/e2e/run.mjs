@@ -510,48 +510,6 @@ async function immersive(browser) {
     refill.first && refill.after && refill.text === 'Walking helps',
     JSON.stringify(refill),
   );
-  // ?kbdebug trial: the paragraph put into the keyboard once it is up; kept if the keyboard edits it,
-  // back to the mark (nothing lost) if it writes over it
-  const trial = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const write = (f, v) => {
-      f.value = v;
-      f.dispatchEvent(new window.Event('input', { bubbles: true }));
-      return a.input.text;
-    };
-    a.input.fillTrial = true;
-    a.openComposer({ kind: 'new' }, 'Walking helps');
-    a.onComposer('type');
-    a.input.keyboardShown();
-    await wait(300);
-    const f = a.input.field;
-    const filled = f.value;
-    const edits = [write(f, 'Walking help'), write(f, 'Walking helpx')];
-    a.cancelComposer();
-    // a keyboard that wipes it: the next trial is not made on this page, so force one more by hand
-    a.input.trialDone = false;
-    a.openComposer({ kind: 'new' }, 'Walking helps');
-    a.onComposer('type');
-    a.input.keyboardShown();
-    await wait(300);
-    const g = a.input.field;
-    const wiped = write(g, '');
-    const mark = g.value === '\u200b';
-    const after = write(g, 'k');
-    a.cancelComposer();
-    a.input.fillTrial = false;
-    return { filled, edits, wiped, mark, after };
-  });
-  check(
-    'kbdebug trial: the paragraph goes into the open keyboard; edits of it are kept, a wipe goes back to the mark without losing a word',
-    trial.filled === 'Walking helps' &&
-      trial.edits.join('|') === 'Walking help|Walking helpx' &&
-      trial.wiped === 'Walking helps' &&
-      trial.mark &&
-      trial.after === 'Walking helpsk',
-    JSON.stringify(trial),
-  );
   const back = await page.evaluate(async () => {
     const a = window.netnote.app;
     a.openComposer({ kind: 'new' }, 'Walking helps');
@@ -605,6 +563,30 @@ async function immersive(browser) {
       back.steps.join('|') ===
         'Walking help|Walking hel|Walking hels|Walking hels!|Walking hels|Walking hel|Walking he|Walking h|Walking hx|Walking h|Walking hy',
     JSON.stringify(back),
+  );
+  // editing what is already in a note: pinch puts the cursor, ← → move it, ⌫ deletes, typing goes in there
+  const ed = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    a.openEditor('Sleep.md');
+    a.onEditor('type');
+    const before = a.input.text;
+    const f = a.input.field;
+    a.input.setCaret(4);
+    a.onEditor('left');
+    a.onEditor('back');
+    f.value = 'Z';
+    f.setSelectionRange(1, 1);
+    f.dispatchEvent(new window.Event('input', { bubbles: true }));
+    const typed = a.input.text;
+    a.onEditor('right');
+    const caret = a.input.caret;
+    a.closeEditor();
+    return { before, typed, caret };
+  });
+  check(
+    'editing existing text: ← moves the cursor, ⌫ deletes there and typing goes in there',
+    ed.before.length > 4 && ed.typed === ed.before.slice(0, 2) + 'Z' + ed.before.slice(3) && ed.caret === 4,
+    JSON.stringify({ typed: ed.typed.slice(0, 20), before: ed.before.slice(0, 20), caret: ed.caret }),
   );
   // Every one-line field (Find, a new name, a wall's name, a link's reason): the headset keyboard
   // sends Return BEFORE it hands its text over (with no input event). Finishing on Return must wait
@@ -710,6 +692,37 @@ async function wall(browser) {
   });
   check('the group asks a question', tag.q.length > 20, tag.q.slice(0, 60));
   check('the group suggests a missing note', !!tag.add);
+  // the handle under the wall carries the whole wall: swing it around you and the wall turns with it
+  const carried = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const card = app.cards.find((c) => c.path === 'Sleep.md');
+    const yaw0 = app.wall.yaw;
+    // swung around your head (where the camera is)
+    const eye = app.world.camera.getWorldPosition(app.wall.origin.clone());
+    const h = app.wallHandle.group.position.clone();
+    const cardFrom = card.mesh.position.clone();
+    app.startWallDrag(-1, h.clone(), eye.clone());
+    const to = h
+      .clone()
+      .sub(eye)
+      .applyAxisAngle(new h.constructor(0, 1, 0), 0.4)
+      .add(eye);
+    app.moveWallTo(to);
+    await wait(800);
+    const turned = app.wall.yaw - yaw0;
+    const cardMoved = card.mesh.position.distanceTo(cardFrom);
+    const handleAt = app.wallHandle.group.position.distanceTo(to);
+    app.moveWallTo(h);
+    app.endWallDrag();
+    await wait(600);
+    return { turned, cardMoved, handleAt, back: app.wall.yaw - yaw0 };
+  });
+  check(
+    'the handle under the wall moves the whole wall (it turns with the handle, its cards come along)',
+    Math.abs(carried.turned - 0.4) < 0.01 && carried.cardMoved > 0.2 && carried.handleAt < 0.01 && Math.abs(carried.back) < 0.01,
+    JSON.stringify(carried),
+  );
   await page.evaluate((p) => window.netnote.app.tags[0].clickAt(p.x, p.y), tag.add);
   await page.waitForTimeout(400);
   const n = (await state(page)).wall.length;

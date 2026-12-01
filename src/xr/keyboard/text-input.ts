@@ -119,15 +119,6 @@ export class TextInput {
   private line: HTMLInputElement;
   /** whichever of the two is in use */
   private field: HTMLTextAreaElement | HTMLInputElement;
-  /**
-   * ?kbdebug trial: once the keyboard is up, the paragraph is put into the field (the cursor where it
-   * was), to see whether the keyboard then edits it as its own. Its first write tells: an edit of the
-   * paragraph keeps it this way; anything else (it wipes the field) goes back to the mark at once and
-   * the trial is not made again on this page.
-   */
-  fillTrial = false;
-  private trial: { text: string } | null = null;
-  private trialDone = false;
   /** what the headset keyboard's own buffer held at its last write (without the mark) */
   private buffer = '';
   /** headset: the field was emptied with nothing typed (a Backspace, if it stays empty), since when */
@@ -192,7 +183,6 @@ export class TextInput {
         `input ${ie.inputType ?? ''} "${(ie.data ?? '').slice(0, 12)}" (${ie.data?.length ?? 0}) → "${show(el.value)}" (${el.value.length}) sel ${el.selectionStart}-${el.selectionEnd} focus ${this.env.document.activeElement === el}`,
       );
       this.onTyped?.();
-      if (this.trial) return this.trialSync();
       if (this.segment) return this.sync();
       this.seen = el.value;
       const fixed = repairReplace(this.state.text, this.state.caret, el.value, ie.data ?? null);
@@ -216,53 +206,6 @@ export class TextInput {
       this.state.keyboardOpen = true;
       this.emit();
     });
-  }
-
-  /** The session says the system keyboard is now showing (?kbdebug trial, see fillTrial). */
-  keyboardShown(): void {
-    if (!this.fillTrial || this.trialDone || !this.segment || this.buffer !== '' || this.field.value !== MARK) return;
-    const text = this.state.text;
-    if (!text || text.includes('\n')) return;
-    setTimeout(() => {
-      if (!this.segment || this.buffer !== '' || this.field.value !== MARK || this.env.document.activeElement !== this.field) return;
-      this.trialDone = true;
-      this.trial = { text };
-      this.field.value = text;
-      this.seen = text;
-      this.field.setSelectionRange(this.state.caret, this.state.caret);
-      this.log(`trial: paragraph put into the open keyboard (${text.length} chars, cursor ${this.state.caret})`);
-    }, 150);
-  }
-
-  /** The trial's writes (see fillTrial). */
-  private trialSync(): void {
-    const t = this.trial!;
-    const raw = this.field.value;
-    const prev = this.seen;
-    this.seen = raw;
-    if (raw === prev) return;
-    // an edit of the paragraph: the same text with a little changed somewhere
-    let p = 0;
-    while (p < Math.min(prev.length, raw.length) && prev[p] === raw[p]) p++;
-    let q = 0;
-    while (q < Math.min(prev.length, raw.length) - p && prev[prev.length - 1 - q] === raw[raw.length - 1 - q]) q++;
-    const removed = prev.length - p - q;
-    if (raw.length > 0 && removed <= 2 && raw.length >= t.text.length / 2) {
-      this.log(`trial: the keyboard edits the paragraph (removed ${removed}, added ${raw.length - p - q})`);
-      this.state.text = raw;
-      this.state.caret = raw.length - q;
-      this.emit();
-      return;
-    }
-    this.log(`trial: the keyboard wrote over the paragraph (${raw.length} chars left): back to the mark`);
-    this.trial = null;
-    this.segment = InsertSegment.at(this.state.text, this.state.caret);
-    this.buffer = '';
-    if (raw === '') {
-      this.field.value = MARK;
-      this.seen = MARK;
-      this.emit();
-    } else this.sync('');
   }
 
   /** A note from outside for the keyboard log (?kbdebug). */
@@ -314,10 +257,7 @@ export class TextInput {
     // handed over while the keyboard is no longer focused: it has been closed
     if (this.env.document.activeElement !== this.field) this.requested = false;
     this.onTyped?.();
-    if (this.trial) {
-      this.seen = prev;
-      this.trialSync();
-    } else this.sync(prev);
+    this.sync(prev);
   }
 
   /** Headset: act on an emptied field once it has stayed empty for a moment (see sync). */
@@ -469,7 +409,6 @@ export class TextInput {
       // the field, and a field left EMPTY gets nothing more from it, only key-downs. So the field always
       // holds at least the mark.)
       if (!this.segment || this.env.document.activeElement !== this.field) {
-        this.trial = null;
         this.segment = InsertSegment.at(this.state.text, this.state.caret);
         this.buffer = '';
         this.pendingBack = this.remarkAt = null;
@@ -520,15 +459,15 @@ export class TextInput {
   setCaret(i: number): void {
     this.state.caret = Math.max(0, Math.min(this.state.text.length, i));
     this.log(`cursor put at ${this.state.caret} of ${this.state.text.length}`);
-    if (this.trial) {
-      this.trial = null;
-      this.buffer = '';
-      this.field.value = MARK;
-      this.seen = MARK;
-    }
     if (this.segment) this.segment = InsertSegment.at(this.state.text, this.state.caret, this.buffer);
     else this.field.setSelectionRange(this.state.caret, this.state.caret);
     this.emit();
+  }
+
+  /** Move the cursor by `by` characters (the panel's ← →: the headset keyboard's own cursor keys
+   * only move inside what it typed in this keyboard session). */
+  moveCaret(by: number): void {
+    this.setCaret(this.state.caret + by);
   }
 
   /** Remove the character just before the cursor (the panel's ⌫: the system keyboard's own Backspace
@@ -556,12 +495,9 @@ export class TextInput {
   /** Finish and return the text. */
   end(): string {
     if (!this.active) return '';
-    if (this.trial) {
-      if (this.field.value !== this.seen) this.trialSync();
-    } else if (this.field.value !== this.seen || this.segment) this.sync();
+    if (this.field.value !== this.seen || this.segment) this.sync();
     const out = this.segment ? this.state.text : this.field.value;
     this.segment = null;
-    this.trial = null;
     this.requested = false;
     this.active = false;
     this.listener = null;
@@ -580,12 +516,6 @@ export class TextInput {
   }
 
   private setValue(text: string, caret: number): void {
-    if (this.trial) {
-      this.trial = null;
-      this.buffer = '';
-      this.field.value = MARK;
-      this.seen = MARK;
-    }
     if (this.segment) this.segment = InsertSegment.at(text, caret, this.buffer);
     else {
       this.field.value = text;

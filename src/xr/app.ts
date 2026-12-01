@@ -77,6 +77,7 @@ import {
 import { WallView, type Ribbon } from './wall/wall-view';
 import { TAG_H, WallTag } from './wall/wall-tag';
 import { WallBar } from './wall/wall-bar';
+import { HANDLE_SPOT, moveWall, WallHandle } from './wall/wall-handle';
 import { Territories } from './overview/territories';
 import { MiniMap, MINI_R } from './overview/minimap';
 import { InsightsPanel } from './ui/insights-panel';
@@ -298,6 +299,11 @@ export class NetNoteApp {
   private wallSwitching = false;
   private wallBarConfirm = false;
   private wallBarUntil = 0;
+  /** the bar under the wall that moves the whole wall */
+  readonly wallHandle = new WallHandle();
+  private wallDrag: { pointerId: number; yaw0: number; from: Vector3; eye: Vector3; distance: number; sigAt: number } | null = null;
+  /** the wall was carried somewhere else with its handle (kept until you recenter) */
+  private wallMoved = false;
 
   private home: Home = { position: new Vector3(0, 1.6, 0), yaw: 0 };
   private fov: Fov = QUEST_FOV;
@@ -371,6 +377,9 @@ export class NetNoteApp {
     this.register(this.wallBar.mesh, false);
     this.wallBar.mesh.visible = false;
     this.wallBar.onAction = (id) => this.onWallBar(id);
+    scene.add(this.wallHandle.group);
+    this.register(this.wallHandle.group, false);
+    this.bindWallHandle();
     this.insightsPanel.mesh.visible = false;
     this.insightsPanel.onAction = (id, data) => this.onInsights(id, data);
     this.minimap.onPick = (id) => this.jumpTo(id);
@@ -423,11 +432,7 @@ export class NetNoteApp {
         saved.push(t);
         save();
       };
-      world.visibilityState.subscribe((v) => {
-        this.input.debugNote(`session ${v}`);
-        if (v === VisibilityState.VisibleBlurred) this.input.keyboardShown();
-      });
-      this.input.fillTrial = true;
+      world.visibilityState.subscribe((v) => this.input.debugNote(`session ${v}`));
       // outside the headset: a button to copy the whole log
       const btn = document.createElement('button');
       btn.textContent = '复制键盘日志';
@@ -703,6 +708,7 @@ export class NetNoteApp {
     if (pos.y < 0.5) pos.y = 1.2; // seated or reference space without floor
     this.home = { position: pos, yaw: yawOf(quat) };
     this.wall.anchor(pos, this.room.wall ? this.room.wall.yaw : this.home.yaw);
+    this.wallMoved = false;
     this.wallSig = '';
     this.fitGraph();
     this.moved.clear();
@@ -749,6 +755,7 @@ export class NetNoteApp {
     this.updateRays();
     this.updateWall(dt);
     this.updateWallBar(dt, eye, quat);
+    this.updateWallHandle(dt, eye);
     this.updateOverview(dt, eye, quat);
     this.lookForRoom(eye, quat);
     this.updateFlows(dt, reduced);
@@ -1466,6 +1473,12 @@ export class NetNoteApp {
       case 'next':
         choose(mode.index + 1);
         break;
+      case 'left':
+        this.input.moveCaret(-1);
+        break;
+      case 'right':
+        this.input.moveCaret(1);
+        break;
       case 'back':
         if (!this.backHold.repeated) this.input.backspace();
         break;
@@ -1662,7 +1675,7 @@ export class NetNoteApp {
       this.zoomOf(dup).want = true; // already there: bring it forward so you see where
       return;
     }
-    if (!this.onWall.size) this.wall.anchor(this.home.position, this.home.yaw);
+    if (!this.onWall.size && !this.wallMoved) this.wall.anchor(this.home.position, this.home.yaw);
     const others = this.wallSpots(card);
     this.onWall.set(card, this.wallGeo.settle(spot ?? this.wallGeo.nextFree(others) ?? { az: -40, h: 0 }, others));
     this.pinned.delete(path);
@@ -1938,7 +1951,7 @@ export class NetNoteApp {
     const bar = this.wallBar;
     const wz = (angleDiff(this.wall.yaw, yawOf(quat)) * 180) / Math.PI;
     const looking = this.immersive && wz < -12 && wz > WALL_AZ[0] - 30;
-    bar.target = looking || performance.now() < this.wallBarUntil || !!this.panelDrag ? 1 : 0;
+    bar.target = looking || performance.now() < this.wallBarUntil || !!this.panelDrag || !!this.wallDrag ? 1 : 0;
     bar.opacity += (bar.target - bar.opacity) * Math.min(1, dt * 6);
     bar.mesh.visible = bar.opacity > 0.03 && !this.writing;
     if (!bar.mesh.visible) return;
@@ -1951,6 +1964,86 @@ export class NetNoteApp {
     faceTowards(bar.mesh, eye);
     bar.mesh.material.transparent = true;
     bar.mesh.material.opacity = bar.opacity;
+  }
+
+  // ---------- the handle under the wall ----------
+
+  private bindWallHandle(): void {
+    const h = this.wallHandle;
+    const g = h.group as unknown as { addEventListener(t: string, f: (e: XRPointerEvent) => void): void };
+    g.addEventListener('pointerenter', () => (h.hovered = true));
+    g.addEventListener('pointerleave', () => (h.hovered = false));
+    g.addEventListener('pointerdown', (e) => {
+      if (!h.group.visible || this.wallDrag) return;
+      e.stopPropagation();
+      const from = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
+      this.startWallDrag(e.pointerId, new Vector3(e.point.x, e.point.y, e.point.z), from);
+      this.lastPointer.set(e.pointerId, e);
+      h.hit.setPointerCapture(e.pointerId);
+    });
+    g.addEventListener('pointermove', (e) => {
+      if (this.wallDrag?.pointerId === e.pointerId) this.lastPointer.set(e.pointerId, e);
+    });
+    g.addEventListener('pointerup', (e) => {
+      if (this.wallDrag?.pointerId !== e.pointerId) return;
+      h.hit.releasePointerCapture(e.pointerId);
+      this.endWallDrag();
+    });
+  }
+
+  /** Grab the wall's handle at `point` with a pointer that starts at `from` (public for the tests). */
+  startWallDrag(pointerId: number, point: Vector3, from: Vector3): void {
+    this.wallDrag = {
+      pointerId,
+      yaw0: this.wall.yaw,
+      from: this.wallHandle.group.position.clone(),
+      eye: this.headPose().pos,
+      distance: Math.max(0.2, from.distanceTo(point)),
+      sigAt: 0,
+    };
+    this.wallHandle.held = true;
+    this.sound.play('grab', this.wallHandle.group.position, this.world.session);
+  }
+
+  /** Carry the handle (and with it the whole wall) to `to` (public for the tests). */
+  moveWallTo(to: Vector3): void {
+    const d = this.wallDrag;
+    if (!d) return;
+    const m = moveWall(this.wallGeo, d.yaw0, d.from, to, d.eye);
+    this.wall.anchor(new Vector3(m.origin.x, m.origin.y, m.origin.z), m.yaw);
+    this.wallMoved = true;
+    // the trays, tags and threads are rebuilt from the new place now and then while it moves
+    const now = performance.now();
+    if (now - d.sigAt > 90) {
+      d.sigAt = now;
+      this.wallSig = '';
+    }
+  }
+
+  endWallDrag(): void {
+    if (!this.wallDrag) return;
+    this.wallDrag = null;
+    this.wallHandle.held = false;
+    this.wallSig = '';
+    this.sound.play('release', this.wallHandle.group.position, this.world.session);
+  }
+
+  /** The handle shows under the wall while you look that way, and follows the pointer while held. */
+  private updateWallHandle(dt: number, eye: Vector3): void {
+    const h = this.wallHandle;
+    const d = this.wallDrag;
+    if (d) {
+      const e = this.lastPointer.get(d.pointerId);
+      if (e) {
+        const o = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
+        this.moveWallTo(o.addScaledVector(dirOf(e), d.distance));
+      }
+    }
+    h.target = this.immersive && !this.writing && (this.onWall.size > 0 || !!this.panelDrag || !!d) ? this.wallBar.target : 0;
+    h.update(dt);
+    const pose = this.wallGeo.pose(this.wall.origin, this.wall.yaw, HANDLE_SPOT);
+    h.group.position.set(pose.x, pose.y, pose.z);
+    faceTowards(h.group, d ? d.eye : eye);
   }
 
   // ---------- mixed reality: the real table and wall ----------
@@ -2000,10 +2093,7 @@ export class NetNoteApp {
     const head = { x: eye.x, y: eye.y, z: eye.z, yaw: yawOf(quat) };
     if (!r.table) {
       r.table = findTable(planes, head);
-      if (r.table) {
-        this.fitGraph();
-        this.toast(t().mrTable);
-      }
+      if (r.table) this.fitGraph();
     }
     if (!r.wall) {
       r.wall = findWall(planes, head);

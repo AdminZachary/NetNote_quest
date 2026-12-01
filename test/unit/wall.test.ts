@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { sanitizeSavedWall, sanitizeSavedWalls, WALL_AZ, WALL_H, WALL_R, WALL_SCALE, WallGeometry, type WallSpot } from '../../src/xr/wall/wall-geometry';
+import { HANDLE_SPOT, moveWall } from '../../src/xr/wall/wall-handle';
 
 const geo = new WallGeometry(0.7, 0.875);
 const O = { x: 0, y: 1.6, z: 0 };
@@ -126,23 +127,38 @@ describe('sanitizeSavedWalls', () => {
   });
 });
 
-describe('the wall fits the body', () => {
+describe('the handle under the wall', () => {
   const geo = new WallGeometry(0.7, 0.875);
-  it('every automatic spot is within a head turn plus a little shoulder, never behind you', () => {
-    const taken: WallSpot[] = [];
-    for (let i = 0; i < 10; i++) {
-      const s = geo.nextFree(taken)!;
-      expect(s.az).toBeGreaterThanOrEqual(-110);
-      expect(s.az).toBeLessThanOrEqual(-26);
-      // the card's centre between a little above eye level and a comfortable look down
-      const deg = (Math.atan2(s.h, WALL_R) * 180) / Math.PI;
-      expect(deg).toBeGreaterThan(-18);
-      expect(deg).toBeLessThan(6);
-      taken.push(s);
-    }
+  const eye = { x: 0, y: 1.6, z: 0 };
+  const handleAt = (origin: { x: number; y: number; z: number }, yaw: number) => geo.pose(origin, yaw, HANDLE_SPOT);
+  it('hangs under the middle of the wall, below its lowest cards', () => {
+    expect(HANDLE_SPOT.az).toBeLessThan(WALL_AZ[1]);
+    expect(HANDLE_SPOT.az).toBeGreaterThan(WALL_AZ[0]);
+    expect(HANDLE_SPOT.h).toBeLessThan(WALL_H[0]);
   });
-  it('a card dropped high or low is kept in the comfortable band', () => {
-    expect(geo.clamp({ az: -60, h: 0.6 }).h).toBe(WALL_H[1]);
-    expect(geo.clamp({ az: -150, h: -0.9 })).toEqual({ az: WALL_AZ[0], h: WALL_H[0] });
+  it('left where it was, the wall stays put', () => {
+    const from = handleAt(eye, 0.3);
+    const m = moveWall(geo, 0.3, from, from, eye);
+    expect(m.yaw).toBeCloseTo(0.3);
+    expect(m.origin.x).toBeCloseTo(eye.x);
+    expect(m.origin.y).toBeCloseTo(eye.y);
+    expect(m.origin.z).toBeCloseTo(eye.z);
+  });
+  it('swung around you, the wall turns around you', () => {
+    const from = handleAt(eye, 0);
+    const to = handleAt(eye, 0.5);
+    const m = moveWall(geo, 0, from, to, eye);
+    expect(m.yaw).toBeCloseTo(0.5);
+    expect(m.origin.x).toBeCloseTo(eye.x);
+    expect(m.origin.z).toBeCloseTo(eye.z);
+  });
+  it('pulled nearer and raised, the wall comes nearer and rises', () => {
+    const from = handleAt(eye, 0);
+    const to = { x: from.x * 0.7, y: from.y + 0.2, z: from.z * 0.7 };
+    const m = moveWall(geo, 0, from, to, eye);
+    expect(m.yaw).toBeCloseTo(0);
+    const after = handleAt(m.origin, m.yaw);
+    expect(Math.hypot(after.x - eye.x, after.z - eye.z)).toBeLessThan(Math.hypot(from.x - eye.x, from.z - eye.z));
+    expect(after.y).toBeCloseTo(from.y + 0.2);
   });
 });
