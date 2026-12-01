@@ -28,6 +28,16 @@ describe('text layout with offsets', () => {
     expect(caretSpot(ctx, lines, text, 19)).toEqual({ line: 1, x: 90 }); // before the newline
     expect(caretSpot(ctx, lines, text, text.length)).toEqual({ line: 2, x: 30 });
   });
+  it('moves on with each space typed at the end of a line', () => {
+    for (const [t, x] of [
+      ['end', 30],
+      ['end ', 40],
+      ['end  ', 50],
+    ] as const) {
+      const l = layoutText(ctx, t, 100);
+      expect(caretSpot(ctx, l, t, t.length)).toEqual({ line: 0, x });
+    }
+  });
   it('turns a pinch position back into a caret index', () => {
     expect(caretFromX(ctx, lines[1]!, 26)).toBe(13);
     expect(caretFromX(ctx, lines[2]!, 999)).toBe(text.length);

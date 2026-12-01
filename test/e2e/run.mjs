@@ -503,10 +503,10 @@ async function immersive(browser) {
     const after = f.value;
     const text = a.input.text;
     a.cancelComposer();
-    return { first: first === 'Walking helps', after: after === '\u200b', text };
+    return { first: first === '\u200b', after: after === '\u200b', text };
   });
   check(
-    'headset keyboard: the line is offered to it; one that writes its own buffer over it types at the cursor; the field never stays empty and nothing is deleted',
+    'headset keyboard: the field never stays empty (the mark comes back), and nothing is deleted by it',
     refill.first && refill.after && refill.text === 'Walking helps',
     JSON.stringify(refill),
   );
@@ -581,7 +581,7 @@ async function immersive(browser) {
       await wait(400);
       results.push(a.input.text);
     }
-    const marked = f.value !== '';
+    const marked = f.value === '\u200b';
     a.cancelComposer();
     return { normal, results, marked };
   });
@@ -589,52 +589,6 @@ async function immersive(browser) {
     'headset keyboard not attached to the field: its keys never delete the note (and the mark comes back)',
     detached.normal === false && detached.results.every((t) => t === 'Walking helps') && detached.marked,
     JSON.stringify(detached),
-  );
-  // a keyboard that takes the offered line as its own: its Backspace and edits change what was written
-  const line = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    a.openComposer({ kind: 'new' }, 'Walking helps');
-    a.onComposer('type');
-    const f = a.input.field;
-    const offered = [f.value, f.selectionStart];
-    // each key: the field emptied, then the keyboard's whole buffer written
-    const key = (v) => {
-      f.value = '';
-      f.dispatchEvent(new window.Event('input', { bubbles: true }));
-      f.value = v;
-      f.dispatchEvent(new window.Event('input', { bubbles: true }));
-      return a.input.text + '@' + a.input.caret;
-    };
-    const steps = [key('Walking help'), key('Walking hel'), key('Walking helx'), key('Walkng helx')];
-    await wait(400);
-    steps.push(a.input.text);
-    // all of it deleted in the keyboard: on with the mark, typing still arrives
-    f.value = '';
-    f.dispatchEvent(new window.Event('input', { bubbles: true }));
-    await wait(400);
-    steps.push(a.input.text + '|' + (f.value === '\u200b'));
-    f.value = 'Hi';
-    f.dispatchEvent(new window.Event('input', { bubbles: true }));
-    steps.push(a.input.text);
-    a.cancelComposer();
-    // in a longer text only the cursor's line is offered, and the rest stays as it was
-    a.input.begin('line one\nsecond line\nthird', () => {}, { multiline: true });
-    a.input.setCaret(12);
-    a.input.showKeyboard();
-    const part = a.input.field.value;
-    const multi = key('second lines');
-    a.input.end();
-    return { offered, steps, part, multi };
-  });
-  check(
-    'headset keyboard that takes the line: Backspace, typing and edits anywhere in it change the note; emptied, typing goes on',
-    line.offered[0] === 'Walking helps' &&
-      line.offered[1] === 13 &&
-      line.steps.join('|') === 'Walking help@12|Walking hel@11|Walking helx@12|Walkng helx@4|Walkng helx||true|Hi' &&
-      line.part === 'second line' &&
-      line.multi === 'line one\nsecond lines\nthird@21',
-    JSON.stringify(line),
   );
   // editing what is already in a note: pinch puts the cursor, ← → move it, ⌫ deletes, typing goes in there
   const ed = await page.evaluate(async () => {
@@ -659,6 +613,52 @@ async function immersive(browser) {
     'editing existing text: ← moves the cursor, ⌫ deletes there and typing goes in there',
     ed.before.length > 4 && ed.typed === ed.before.slice(0, 2) + 'Z' + ed.before.slice(3) && ed.caret === 4,
     JSON.stringify({ typed: ed.typed.slice(0, 20), before: ed.before.slice(0, 20), caret: ed.caret }),
+  );
+  // The Quest system keyboard, played back as the device logs show it: it keeps its own buffer and
+  // on every key clears the field and writes the whole buffer (cursor reported at 0); a Backspace with
+  // its buffer empty clears the field; an EMPTY field gets nothing from it. Keys come every 50 ms
+  // (a held Backspace repeats that fast).
+  const quest = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    a.openComposer({ kind: 'new' }, 'Walking helps');
+    a.onComposer('type');
+    const f = a.input.field;
+    let buf = '';
+    const write = (v) => {
+      f.value = v;
+      f.setSelectionRange(0, 0);
+      f.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+    };
+    // its text sometimes comes 10 ms after the clearing: that must never count as a Backspace
+    const key = async (ch, gap = 0) => {
+      buf += ch;
+      write('');
+      if (gap) await wait(gap);
+      write(buf);
+      await wait(50);
+      return `${a.input.text}@${a.input.caret}`;
+    };
+    const back = async () => {
+      if (buf) {
+        buf = buf.slice(0, -1);
+        write('');
+        if (buf) write(buf);
+      } else if (f.value !== '') write('');
+      await wait(50);
+      return `${a.input.text}@${a.input.caret}`;
+    };
+    const steps = [await key(' ', 12), await key(' '), await key('x', 12)];
+    for (let i = 0; i < 7; i++) steps.push(await back());
+    steps.push(await key('y', 12));
+    a.cancelComposer();
+    return steps;
+  });
+  check(
+    'Quest keyboard played back: spaces move the cursor, a held Backspace deletes what it typed and then on into the note, every repeat',
+    quest.join('|') ===
+      'Walking helps @14|Walking helps  @15|Walking helps  x@16|Walking helps  @15|Walking helps @14|Walking helps@13|Walking help@12|Walking hel@11|Walking he@10|Walking h@9|Walking hy@10',
+    quest.join('|'),
   );
   // Every one-line field (Find, a new name, a wall's name, a link's reason): the headset keyboard
   // sends Return BEFORE it hands its text over (with no input event). Finishing on Return must wait

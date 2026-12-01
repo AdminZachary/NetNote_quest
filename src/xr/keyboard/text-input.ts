@@ -3,12 +3,10 @@
  * keyboard, voice dictation (the keyboard's mic key) and a desktop keyboard.
  *
  * Two ways the text field is used:
- *   - In the headset, the Quest overlay keyboard keeps its own buffer and writes all of it into the
- *     field on every key. The field is first given the line the cursor is in (LineWindow): if the
- *     keyboard takes it as its buffer, its Backspace and cursor edit that line. If it writes its own
- *     fresh buffer over it, what it types is spliced in at the cursor (head + typed + tail) instead,
- *     and a Backspace with nothing typed deletes into the note. Pinch another spot in the text and
- *     the cursor moves there. Nothing outside the line or the insertion is ever touched.
+ *   - In the headset, the Quest overlay keyboard keeps its own little buffer and writes it into the
+ *     field, replacing what was there. So the field never holds the note: it holds only what you are
+ *     typing now, and we splice that in at the cursor (head + typed + tail). Pinch another spot in
+ *     the text and the insertion point moves there. Nothing outside the insertion is ever touched.
  *   - On a desktop (a physical keyboard into the hidden field) the field holds the whole text and the
  *     browser's own cursor editing is used as is.
  *
@@ -104,64 +102,15 @@ export class InsertSegment {
   }
 }
 
-/** the shortest line that is offered to the headset keyboard to edit (see LineWindow) */
-export const LINE_MIN = 4;
-/** a longer line is offered only around the cursor, this long */
-const LINE_MAX = 240;
-
-/**
- * The line the cursor is in, offered to the headset keyboard to edit as its own (the field holds it,
- * with the cursor in place, before the keyboard comes up). The keyboard's writes then say whether it
- * took it: its first write is either an edit of the line (a letter in, one or a few out) or its own
- * fresh buffer written over it (it did not take the line). After one edit it is trusted: every write
- * is the whole line as it is now.
- */
-export class LineWindow {
-  trusted = false;
-  constructor(
-    readonly head: string,
-    readonly tail: string,
-    /** the line as the field holds it now */
-    public last: string,
-  ) {}
-
-  /** The line around `caret` (null when it is too short to tell an edit from a wipe), and the cursor in it. */
-  static around(text: string, caret: number): { win: LineWindow; at: number } | null {
-    const c = Math.max(0, Math.min(text.length, caret));
-    let a = text.lastIndexOf('\n', c - 1) + 1;
-    let b = text.indexOf('\n', c);
-    if (b < 0) b = text.length;
-    if (b - a > LINE_MAX) {
-      a = Math.max(a, Math.min(c - LINE_MAX / 2, b - LINE_MAX));
-      b = Math.min(b, a + LINE_MAX);
-    }
-    const line = text.slice(a, b);
-    if (line.length < LINE_MIN) return null;
-    return { win: new LineWindow(text.slice(0, a), text.slice(b), line), at: c - a };
-  }
-
-  /**
-   * The keyboard wrote `raw`: the whole text and the cursor, or null when the write is not an edit of
-   * the line (the keyboard wrote its own buffer over it).
-   */
-  apply(raw: string): { text: string; caret: number } | null {
-    const prev = this.last;
-    let p = 0;
-    while (p < Math.min(prev.length, raw.length) && prev[p] === raw[p]) p++;
-    let q = 0;
-    while (q < Math.min(prev.length, raw.length) - p && prev[prev.length - 1 - q] === raw[raw.length - 1 - q]) q++;
-    const removed = prev.length - p - q;
-    if (!this.trusted && !(removed <= 1 || (removed <= 3 && removed * 3 < prev.length))) return null;
-    this.trusted = true;
-    this.last = raw;
-    return { text: this.head + raw + this.tail, caret: this.head.length + raw.length - q };
-  }
-}
-
 /** Marks the headset field as "holding something", so a Backspace on an empty keyboard still shows. */
 export const MARK = '\u200b';
-/** how long the headset field must stay empty before that counts as a Backspace (ms) */
-const SETTLE_MS = 160;
+/**
+ * How long the headset field must stay empty before that counts as a Backspace (ms). On the device a
+ * letter's text follows the keyboard's clearing of the field within 10 ms (every key in the logs);
+ * held Backspace repeats every 50 ms, so this must be shorter than that or every other repeat is
+ * lost (an empty field gets nothing from the keyboard).
+ */
+const SETTLE_MS = 40;
 
 const show = (v: string): string => v.replace(new RegExp(MARK, 'g'), '·').slice(-24);
 
@@ -190,10 +139,6 @@ export class TextInput {
   private onSelection: (() => void) | null = null;
   /** headset mode: where what you type goes in (null: the field holds the whole text) */
   private segment: InsertSegment | null = null;
-  /** headset: the field holds the cursor's line for the keyboard to edit (see LineWindow) */
-  private win: LineWindow | null = null;
-  /** where the cursor was put in the offered line */
-  private lineAt = 0;
   /** the field's value as we last read it (the headset keyboard may set it without an input event) */
   private seen = '';
   /** the keyboard was asked for: it may hold typed text it has not handed to the field yet */
@@ -255,7 +200,7 @@ export class TextInput {
         `input ${ie.inputType ?? ''} "${(ie.data ?? '').slice(0, 12)}" (${ie.data?.length ?? 0}) → "${show(el.value)}" (${el.value.length}) sel ${el.selectionStart}-${el.selectionEnd} focus ${this.env.document.activeElement === el}`,
       );
       this.onTyped?.();
-      if (this.segment || this.win) return this.sync();
+      if (this.segment) return this.sync();
       this.seen = el.value;
       const fixed = repairReplace(this.state.text, this.state.caret, el.value, ie.data ?? null);
       if (fixed) {
@@ -337,9 +282,13 @@ export class TextInput {
     this.sync(prev);
   }
 
+  /** Settle on a timer too, not only on the next frame: frames come late, Backspace repeats do not. */
+  private settleSoon(ms: number): void {
+    setTimeout(() => this.active && this.settle(true), ms);
+  }
+
   /** Headset: act on an emptied field once it has stayed empty for a moment (see sync). */
-  private settle(): void {
-    if (this.win) return this.settleLine();
+  private settle(timer = false): void {
     if (!this.segment) {
       this.pendingBack = this.remarkAt = null;
       return;
@@ -352,7 +301,9 @@ export class TextInput {
     }
     // the field must never stay empty: an empty field gets nothing more from the keyboard (only key-downs)
     if (this.pendingBack === null && this.remarkAt === null) this.remarkAt = now;
-    if (this.pendingBack !== null && now - this.pendingBack > SETTLE_MS) {
+    // A Backspace is decided on its own timer only, never in a frame: a long frame can hold back the
+    // letter's text (queued behind it) past the wait, and the letter would be taken as a Backspace.
+    if (timer && this.pendingBack !== null && now - this.pendingBack > SETTLE_MS) {
       this.pendingBack = null;
       const r = backspaceAt(this.state.text, this.state.caret);
       this.log('backspace into the note');
@@ -363,57 +314,13 @@ export class TextInput {
       this.field.value = MARK;
       this.seen = MARK;
       this.emit();
-    } else if (this.remarkAt !== null && now - this.remarkAt > SETTLE_MS) {
+    } else if (this.remarkAt !== null) {
+      // at once: the mark under a letter that is still on its way does no harm (it is taken out),
+      // while an empty field would swallow the next Backspace
       this.remarkAt = null;
       this.field.value = MARK;
       this.seen = MARK;
     }
-  }
-
-  /** Headset, line mode: an emptied field, once it has stayed empty for a moment. */
-  private settleLine(): void {
-    const w = this.win!;
-    const now = performance.now();
-    if (this.field.value !== '') {
-      this.remarkAt = null;
-      return;
-    }
-    if (this.detached) {
-      // not attached: put the line back (an empty field gets nothing more from the keyboard)
-      if (this.remarkAt !== null && now - this.remarkAt > SETTLE_MS) {
-        this.remarkAt = null;
-        this.field.value = w.last;
-        this.seen = w.last;
-      }
-      return;
-    }
-    if (this.pendingBack === null || now - this.pendingBack <= SETTLE_MS) return;
-    this.pendingBack = null;
-    if (w.trusted) {
-      // the keyboard held the line and you deleted all of it
-      const r = w.apply('')!;
-      this.state.text = r.text;
-      this.state.caret = r.caret;
-      this.log('the line was emptied in the keyboard');
-    } else {
-      // the keyboard did not take the line: a Backspace with its own buffer empty
-      const r = backspaceAt(this.state.text, this.state.caret);
-      this.state.text = r.text;
-      this.state.caret = r.caret;
-      this.log('backspace into the note (the keyboard did not take the line)');
-    }
-    // an empty field gets nothing more from the keyboard: on with the mark, typing at the cursor
-    this.toSegment('');
-    this.field.value = MARK;
-    this.seen = MARK;
-    this.emit();
-  }
-
-  /** Leave line mode: typing goes in at the cursor, the keyboard's buffer being `buffer`. */
-  private toSegment(buffer: string): void {
-    this.win = null;
-    this.segment = InsertSegment.at(this.state.text, this.state.caret, '');
-    this.buffer = buffer;
   }
 
   /**
@@ -523,38 +430,21 @@ export class TextInput {
         this.area.blur();
         this.field = this.line;
         this.segment = null;
-        this.win = null;
       }
       // Each time the keyboard comes up it starts a new editing session with an empty buffer of its
       // own, and its first key overwrites the whole field (Meta's documented behaviour). So the field
       // never holds the note, only what this keyboard session typed, spliced in at the cursor. It
       // starts out holding just the mark, so that a Backspace with nothing typed yet still changes
       // the field (the keyboard writes its empty buffer over the mark) and can be seen.
-      // A field left EMPTY gets nothing more from it, only key-downs, so the field always holds
-      // something.
-      // First, though, the line the cursor is in is offered to the keyboard to edit as its own (put in
-      // the field, cursor in place, before it comes up): if its first write is an edit of that line,
-      // the keyboard's own Backspace and cursor work on what was already written. If it writes its own
-      // buffer over it instead, that is taken as typed at the cursor and it goes on as above: nothing
-      // is lost either way. (Earlier trials of this all ran with the keyboard not attached, see
-      // `detached`, so they told nothing.)
-      if ((!this.segment && !this.win) || this.env.document.activeElement !== this.field) {
+      // (Putting the paragraph in instead does not work on the device: the keyboard's first key wipes
+      // the field, and a field left EMPTY gets nothing more from it, only key-downs. So the field always
+      // holds at least the mark.)
+      if (!this.segment || this.env.document.activeElement !== this.field) {
+        this.segment = InsertSegment.at(this.state.text, this.state.caret);
         this.buffer = '';
         this.pendingBack = this.remarkAt = null;
-        const around = LineWindow.around(this.state.text, this.state.caret);
-        if (around) {
-          this.segment = null;
-          this.win = around.win;
-          this.field.value = around.win.last;
-          this.seen = around.win.last;
-          this.lineAt = around.at;
-          this.log(`the line offered to the keyboard (${around.win.last.length} chars, cursor ${around.at})`);
-        } else {
-          this.win = null;
-          this.segment = InsertSegment.at(this.state.text, this.state.caret);
-          this.field.value = MARK;
-          this.seen = MARK;
-        }
+        this.field.value = MARK;
+        this.seen = MARK;
       }
       this.requested = true;
     } else {
@@ -571,7 +461,7 @@ export class TextInput {
     const focus = (): void => {
       this.focusSeen = false;
       this.field.focus({ preventScroll: true });
-      const c = this.win ? this.lineAt : this.segment ? this.field.value.length : Math.min(this.state.caret, this.field.value.length);
+      const c = this.segment ? this.field.value.length : Math.min(this.state.caret, this.field.value.length);
       this.field.setSelectionRange(c, c);
     };
     focus();
@@ -624,7 +514,6 @@ export class TextInput {
   setCaret(i: number): void {
     this.state.caret = Math.max(0, Math.min(this.state.text.length, i));
     this.log(`cursor put at ${this.state.caret} of ${this.state.text.length}`);
-    this.leaveLine();
     if (this.segment) this.segment = InsertSegment.at(this.state.text, this.state.caret, this.buffer);
     else this.field.setSelectionRange(this.state.caret, this.state.caret);
     this.emit();
@@ -661,10 +550,9 @@ export class TextInput {
   /** Finish and return the text. */
   end(): string {
     if (!this.active) return '';
-    if (this.field.value !== this.seen || this.segment || this.win) this.sync();
-    const out = this.segment || this.win ? this.state.text : this.field.value;
+    if (this.field.value !== this.seen || this.segment) this.sync();
+    const out = this.segment ? this.state.text : this.field.value;
     this.segment = null;
-    this.win = null;
     this.requested = false;
     this.active = false;
     this.listener = null;
@@ -682,16 +570,7 @@ export class TextInput {
     return out;
   }
 
-  /** The text changed outside the keyboard (the panel): the offered line no longer matches it. */
-  private leaveLine(): void {
-    if (!this.win) return;
-    this.toSegment('');
-    this.field.value = MARK;
-    this.seen = MARK;
-  }
-
   private setValue(text: string, caret: number): void {
-    this.leaveLine();
     if (this.segment) this.segment = InsertSegment.at(text, caret, this.buffer);
     else {
       this.field.value = text;
@@ -707,53 +586,6 @@ export class TextInput {
   private sync(prev = this.seen): void {
     const raw = this.field.value;
     this.seen = raw;
-    if (this.win) {
-      // nothing new (the cursor moved, a key came up, the field was put back): it tells nothing
-      if (raw === '' && prev === '') return;
-      if (raw === this.win.last) {
-        this.pendingBack = null;
-        // the field cleared and the very same line written back: only a keyboard holding it does that
-        if (prev === '' && !this.win.trusted) {
-          this.win.trusted = true;
-          this.log('the keyboard took the line (wrote it back unchanged)');
-        }
-        return;
-      }
-      if (raw === '') {
-        // the keyboard clearing the field before it writes (its every key), or a Backspace with
-        // nothing of its own, or all of the line deleted: settleLine tells them apart
-        if (this.detached) {
-          this.log('field emptied while the keyboard is not attached: nothing deleted');
-          this.remarkAt = performance.now();
-          this.onDetached?.();
-          this.reattach('key');
-          return;
-        }
-        if (this.pendingBack === null) this.pendingBack = performance.now();
-        return;
-      }
-      this.pendingBack = null;
-      if (this.detached) {
-        this.detached = false;
-        this.log('text arrived: the keyboard is attached');
-      }
-      const was = this.win.trusted;
-      const r = this.win.apply(raw);
-      if (!r) {
-        // it wrote its own buffer over the line: that is typed at the cursor
-        this.log(`the keyboard did not take the line (wrote ${raw.length} chars over it): typing goes in at the cursor`);
-        this.toSegment('');
-        return this.sync('');
-      }
-      if (!was) this.log('the keyboard took the line: its Backspace and cursor edit it');
-      this.state.text = r.text;
-      this.state.caret = r.caret;
-      if (!this.multiline && this.state.text.includes('\n')) {
-        // Return on a one-line field: finish (as below), typing on at the cursor
-        this.toSegment(raw);
-        this.segment = InsertSegment.at(this.state.text, this.state.caret, raw);
-      } else return this.emit();
-    }
     if (this.segment) {
       if (raw === '' && this.buffer === '') {
         // Only the step from "just the mark" to empty is news: maybe a Backspace with nothing of this
@@ -771,7 +603,10 @@ export class TextInput {
           this.reattach('key');
           return;
         }
-        if (this.pendingBack === null) this.pendingBack = performance.now();
+        if (this.pendingBack === null) {
+          this.pendingBack = performance.now();
+          this.settleSoon(SETTLE_MS + 2);
+        }
         this.log('field emptied: Backspace if it stays empty');
         return;
       }
@@ -794,6 +629,7 @@ export class TextInput {
       // everything this session typed is gone again: once the field settles, put the mark back so the
       // next Backspace shows
       this.remarkAt = clean ? null : performance.now();
+      if (!clean) this.settleSoon(0);
     } else {
       this.state.text = this.field.value;
       this.state.caret = this.field.selectionStart ?? this.field.value.length;

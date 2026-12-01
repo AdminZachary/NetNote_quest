@@ -68,7 +68,8 @@ export function caretSpot(ctx: Measure, lines: TextLine[], source: string, caret
     }
   }
   const l = lines[Math.max(0, li)] ?? { start: 0, end: 0, text: '' };
-  const upto = source.slice(l.start, Math.min(caret, l.start + l.text.length));
+  // spaces typed at the end of a line count too: the caret moves on with each one
+  const upto = source.slice(l.start, Math.min(caret, l.end));
   return { line: Math.max(0, li), x: ctx.measureText(upto).width };
 }
 
