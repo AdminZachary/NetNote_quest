@@ -344,6 +344,13 @@ export class NetNoteApp {
     this.input = new TextInput({ document, session: () => world.session });
     // typing (on any keyboard, including a surface keyboard on the desk): hands rest, nothing gets pressed
     this.input.onTyped = () => (Surface.quietUntil = performance.now() + 500);
+    let detachedToast = 0;
+    this.input.onDetached = () => {
+      // once in a while, not on every key
+      if (performance.now() - detachedToast < 4000) return;
+      detachedToast = performance.now();
+      this.toast(t().kbDetached);
+    };
     // a fingertip press on a panel button: a soft click where you touched it (hands have no motor)
     Surface.onPress = (_s, kind, at) => {
       if (kind === 'touch') this.sound.play('select', at, null);
@@ -607,20 +614,19 @@ export class NetNoteApp {
   /** Scale the graph to ~1.15 m radius and set it on the "galaxy table" in front of you. */
   fitGraph(): void {
     const b = bounds(this.positions.values());
-    const table = this.room.table;
-    const scale = (table ? table.radius : ERGO.graphRadius) / b.r;
+    // always straight ahead of you, clear of the wall on your left (also in mixed reality: a real
+    // table can be anywhere, often to one side, where the graph would sit under the wall)
+    const scale = ERGO.graphRadius / b.r;
     this.graph.root.scale.setScalar(scale);
     this.manip.minScale = scale * 0.15;
     this.manip.maxScale = scale * 12;
     const centre = new Vector3(b.cx, b.cy, b.cz);
     const h = this.home;
     const fwd = new Vector3(-Math.sin(h.yaw), 0, -Math.cos(h.yaw));
-    const tilt = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), table ? 0 : this.immersive ? ERGO.graphTilt : 0.12);
+    const tilt = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), this.immersive ? ERGO.graphTilt : 0.12);
     this.graph.root.quaternion.setFromAxisAngle(new Vector3(0, 1, 0), h.yaw).multiply(tilt);
     const target = h.position.clone().addScaledVector(fwd, this.immersive ? ERGO.graphDistance : ERGO.graphDistance * 1.45);
     target.y = h.position.y - (this.immersive ? ERGO.graphDrop : 0.25);
-    // mixed reality: a small galaxy standing on your real table
-    if (table) target.set(table.x, table.y + table.radius + 0.04, table.z);
     // put the layout centre at the target point
     this.graph.root.position.copy(target).sub(centre.clone().multiplyScalar(scale).applyQuaternion(this.graph.root.quaternion));
   }
@@ -707,7 +713,7 @@ export class NetNoteApp {
     const { pos, quat } = this.headPose();
     if (pos.y < 0.5) pos.y = 1.2; // seated or reference space without floor
     this.home = { position: pos, yaw: yawOf(quat) };
-    this.wall.anchor(pos, this.room.wall ? this.room.wall.yaw : this.home.yaw);
+    this.wall.anchor(pos, this.home.yaw);
     this.wallMoved = false;
     this.wallSig = '';
     this.fitGraph();
@@ -2082,7 +2088,11 @@ export class NetNoteApp {
     return out;
   }
 
-  /** For the first seconds of a mixed-reality session, look for a table and a wall to use. */
+  /**
+   * For the first seconds of a mixed-reality session, note the real table and wall. They are only
+   * noted: the graph stays straight ahead and the wall on your left where you expect them (a real
+   * table or wall to one side put the graph under the wall), and the wall's handle moves it.
+   */
   private lookForRoom(eye: Vector3, quat: Quaternion): void {
     const r = this.room;
     const now = performance.now();
@@ -2091,19 +2101,8 @@ export class NetNoteApp {
     const planes = this.planeInfos();
     if (!planes.length) return;
     const head = { x: eye.x, y: eye.y, z: eye.z, yaw: yawOf(quat) };
-    if (!r.table) {
-      r.table = findTable(planes, head);
-      if (r.table) this.fitGraph();
-    }
-    if (!r.wall) {
-      r.wall = findWall(planes, head);
-      if (r.wall) {
-        this.wall.setRadius(r.wall.radius);
-        this.wall.anchor(this.home.position, r.wall.yaw);
-        this.wallSig = '';
-        if (!r.table) this.toast(t().mrWall);
-      }
-    }
+    r.table ??= findTable(planes, head);
+    r.wall ??= findWall(planes, head);
   }
 
   // ---------- overview: territories, the map in your hand, insights ----------

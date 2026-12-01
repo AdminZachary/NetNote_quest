@@ -145,6 +145,18 @@ export class TextInput {
   onCancel: (() => void) | null = null;
   /** Any key or text arriving (a hardware, Bluetooth or surface keyboard, or the virtual one). */
   onTyped: (() => void) | null = null;
+  /** the headset keyboard came up but is not attached to the field (see `detached`): pinch again */
+  onDetached: (() => void) | null = null;
+  /** the field got a real focus event since the keyboard was last asked for */
+  private focusSeen = false;
+  /**
+   * Headset: the field was focused but no focus event came (the page itself did not have the focus).
+   * The device logs show what follows: the keyboard comes up, but each key only empties the field and
+   * its text never arrives, so every letter looked like a Backspace and typing deleted the note. In
+   * this state an emptied field is never taken as a Backspace, and the field is focused again; it ends
+   * when text arrives from the keyboard or it is brought up afresh with a real focus.
+   */
+  private detached = false;
   multiline = true;
 
   constructor(private env: KeyboardEnv) {
@@ -192,8 +204,12 @@ export class TextInput {
       }
       this.sync();
     });
-    for (const t of ['compositionstart', 'compositionend', 'keydown'] as const)
-      el.addEventListener(t, (e) => el === this.field && this.log(`${t} ${(e as KeyboardEvent).key ?? (e as CompositionEvent).data ?? ''}`));
+    for (const t of ['compositionstart', 'compositionend'] as const)
+      el.addEventListener(t, (e) => el === this.field && this.log(`${t} ${(e as CompositionEvent).data ?? ''}`));
+    el.addEventListener('keydown', (ev) => {
+      const e = ev as KeyboardEvent;
+      if (el === this.field) this.log(`keydown ${e.key} ${e.code || '-'} ${e.keyCode}`);
+    });
     el.addEventListener('blur', () => {
       if (el !== this.field) return;
       this.log('blur');
@@ -202,6 +218,7 @@ export class TextInput {
     });
     el.addEventListener('focus', () => {
       if (el !== this.field) return;
+      this.focusSeen = true;
       this.log('focus');
       this.state.keyboardOpen = true;
       this.emit();
@@ -428,13 +445,27 @@ export class TextInput {
       }
     }
     const focus = (): void => {
+      this.focusSeen = false;
       this.field.focus({ preventScroll: true });
       const c = this.segment ? this.field.value.length : Math.min(this.state.caret, this.field.value.length);
       this.field.setSelectionRange(c, c);
     };
     focus();
     const s = this.env.session();
-    this.log(`show keyboard: focused ${this.env.document.activeElement === this.field}, system keyboard ${this.systemKeyboard}`);
+    const pageFocus = typeof this.env.document.hasFocus === 'function' ? this.env.document.hasFocus() : true;
+    this.log(
+      `show keyboard: focused ${this.env.document.activeElement === this.field}, focus event ${this.focusSeen}, page focus ${pageFocus}, system keyboard ${this.systemKeyboard}`,
+    );
+    this.detached = !!s && this.env.document.activeElement === this.field && !this.focusSeen;
+    if (this.detached) {
+      // try again at once (the page may just be getting its focus back), and from the next pinch
+      setTimeout(() => this.reattach('soon'), 80);
+      const again = (): void => {
+        s!.removeEventListener('select', again);
+        this.reattach('pinch');
+      };
+      s!.addEventListener('select', again);
+    }
     if (s && this.env.document.activeElement !== this.field) {
       // focus from inside the session's own select event, as Meta's sample does (that is the user
       // gesture the browser wants before it shows the keyboard)
@@ -449,6 +480,16 @@ export class TextInput {
       s.addEventListener('select', retry);
       s.addEventListener('selectend', retry);
     }
+  }
+
+  /** Let go of the field and take it again, hoping for a real focus this time (see `detached`). */
+  private reattach(why: string): void {
+    if (!this.active || !this.detached) return;
+    this.field.blur();
+    this.focusSeen = false;
+    this.field.focus({ preventScroll: true });
+    // still counted as not attached until text actually arrives from it (see sync)
+    this.log(`refocus (${why}): focus event ${this.focusSeen}`);
   }
 
   hideKeyboard(): void {
@@ -540,11 +581,23 @@ export class TextInput {
         // A field that was already empty (a key coming up, the cursor moving, the last typed letter
         // just removed) is nothing new: counting it again deleted a second character.
         if (prev === '' || prev.split(MARK).join('') !== '') return;
+        if (this.detached) {
+          // not attached: a letter looks exactly like this, and its text never comes. Never delete.
+          this.log('field emptied while the keyboard is not attached: not a Backspace');
+          this.remarkAt = performance.now();
+          this.onDetached?.();
+          this.reattach('key');
+          return;
+        }
         if (this.pendingBack === null) this.pendingBack = performance.now();
         this.log('field emptied: Backspace if it stays empty');
         return;
       }
       this.pendingBack = null;
+      if (this.detached && raw.split(MARK).join('') !== '') {
+        this.detached = false;
+        this.log('text arrived: the keyboard is attached');
+      }
       // The keyboard's cursor: where the field's selection says, but a keyboard that writes its whole
       // buffer at once may leave the selection at the start, so a cursor at 0 means "at the end"
       // (typing goes on after what was typed).

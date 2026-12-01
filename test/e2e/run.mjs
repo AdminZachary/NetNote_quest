@@ -564,6 +564,32 @@ async function immersive(browser) {
         'Walking help|Walking hel|Walking hels|Walking hels!|Walking hels|Walking hel|Walking he|Walking h|Walking hx|Walking h|Walking hy',
     JSON.stringify(back),
   );
+  // the keyboard came up without a real focus (seen on the device): its keys only empty the field and
+  // their text never comes, so an emptied field must not delete anything then
+  const detached = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    a.openComposer({ kind: 'new' }, 'Walking helps');
+    a.onComposer('type');
+    const normal = a.input.detached;
+    a.input.detached = true;
+    const f = a.input.field;
+    const results = [];
+    for (let i = 0; i < 3; i++) {
+      f.value = '';
+      f.dispatchEvent(new window.Event('input', { bubbles: true }));
+      await wait(400);
+      results.push(a.input.text);
+    }
+    const marked = f.value === '\u200b';
+    a.cancelComposer();
+    return { normal, results, marked };
+  });
+  check(
+    'headset keyboard not attached to the field: its keys never delete the note (and the mark comes back)',
+    detached.normal === false && detached.results.every((t) => t === 'Walking helps') && detached.marked,
+    JSON.stringify(detached),
+  );
   // editing what is already in a note: pinch puts the cursor, ← → move it, ⌫ deletes, typing goes in there
   const ed = await page.evaluate(async () => {
     const a = window.netnote.app;
@@ -987,18 +1013,28 @@ async function mixedReality(browser) {
       sky: app.env.group.visible,
       y: b.y,
       radius: app.wallGeo.radius,
+      // where the graph's centre is from your eyes (degrees off your nose, metres away), and how far
+      // the wall was turned from where you face
+      ...(() => {
+        const eye = world.camera.getWorldPosition(b.clone());
+        const fwd = world.camera.getWorldDirection(b.clone()).setY(0).normalize();
+        const c = app.graph.root.localToWorld(b.clone().set(0, 0, 0));
+        const bb = app.positions ? [...app.positions.values()] : [];
+        if (bb.length) {
+          const m = bb.reduce((s, p) => s.add(new b.constructor(p.x, p.y, p.z)), new b.constructor()).divideScalar(bb.length);
+          c.copy(app.graph.root.localToWorld(m));
+        }
+        const d = c.sub(eye);
+        const ahead = (Math.atan2(fwd.x * d.z - fwd.z * d.x, fwd.x * d.x + fwd.z * d.z) * 180) / Math.PI;
+        return { ahead, dist: Math.hypot(d.x, d.z), wallTurn: app.wall.yaw - app.home.yaw };
+      })(),
     };
   });
   check('mixed reality shows your room (passthrough, no sky)', r.blend === 'alpha-blend' && !r.sky, r.blend);
   check(
-    'scene understanding finds the desk and puts the graph on it',
-    !!r.table && r.table.label === 'table' && r.y > 0.85 && r.y < 1.4,
-    r.table ? `graph at ${r.y.toFixed(2)} m` : 'no table',
-  );
-  check(
-    'the thinking wall is fitted to the real wall on the left',
-    !!r.wall && Math.abs(r.radius - 1.42) < 0.05,
-    r.wall ? `ring ${r.radius.toFixed(2)} m` : 'no wall',
+    'a real desk and wall are found, but the graph stays straight ahead and the wall on your left (they never overlap)',
+    !!r.table && !!r.wall && Math.abs(r.ahead) < 12 && r.dist > 2 && Math.abs(r.radius - 1.3) < 0.01 && Math.abs(r.wallTurn) < 0.01,
+    JSON.stringify({ ahead: r.ahead, dist: r.dist, radius: r.radius, wallTurn: r.wallTurn }),
   );
 
   // tap a star, then tap the card's × with the hand ray, several times: the loop must keep running
