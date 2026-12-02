@@ -454,17 +454,9 @@ async function immersive(browser) {
   const mid = await page.evaluate(async () => {
     const a = window.netnote.app;
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-    a.select('Walking.md');
-    await wait(300);
-    const c = a.cards[0];
-    c.repaint();
-    const r = c.regionCenter('edit');
-    c.clickAt(r.x, r.y);
-    const e = a.editor;
-    e.repaint();
-    const b = e.regionCenter('block', '1');
-    e.clickAt(b.x, b.y);
-    a.input.setText('Walking clears the head.');
+    a.openComposer({ kind: 'new' }, 'Walking clears the head.');
+    a.onComposer('type');
+    await wait(50);
     a.input.setCaret('Walking'.length);
     a.input.showKeyboard();
     const f = a.input.field;
@@ -476,7 +468,7 @@ async function immersive(browser) {
       out.push(a.input.text);
     }
     const caret = a.input.caret;
-    a.closeEditor?.();
+    a.cancelComposer();
     return { out, caret };
   });
   check(
@@ -592,37 +584,40 @@ async function immersive(browser) {
     detached.normal === false && detached.results.every((t) => t === 'Walking helps') && detached.marked,
     JSON.stringify(detached),
   );
-  // editing what is already in a note: pinch puts the cursor, ← → move it, ⌫ deletes, typing goes in there
+  // changing what a note already says is done in the 2D page: "Edit in 2D" opens it there, ready to type
   const ed = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    a.openEditor('Sleep.md');
-    a.onEditor('type');
-    const before = a.input.text;
-    const f = a.input.field;
-    a.input.setCaret(4);
-    a.onEditor('left');
-    a.onEditor('back');
-    f.value = 'Z';
-    f.setSelectionRange(1, 1);
-    f.dispatchEvent(new window.Event('input', { bubbles: true }));
-    const typed = a.input.text;
-    a.onEditor('right');
-    const caret = a.input.caret;
-    // the keyboard takes its letter back: it has nothing of its own left, so ⌫ on the panel lights up
-    const litBefore = a.editor.backLit;
-    f.value = '';
-    f.dispatchEvent(new window.Event('input', { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 30));
-    const lit = a.editor.backLit;
-    a.closeEditor();
-    return { before, typed, caret, litBefore, lit };
+    const { app: a, workspace } = window.netnote;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    a.select('Sleep.md');
+    await wait(300);
+    // (the headset session is left as it would be, but kept here so the rest of this run can go on)
+    const exitXR = a.world.exitXR;
+    let left = 0;
+    a.world.exitXR = () => left++;
+    const c = a.cards[0];
+    c.repaint();
+    const r = c.regionCenter('edit');
+    c.clickAt(r.x, r.y);
+    await wait(400);
+    a.world.exitXR = exitXR;
+    const text = document.querySelector('[data-testid="ws-text"]');
+    const out = {
+      shown: !workspace.hidden,
+      raw: !!text && text.value === window.netnote.library.vault.notes.get('Sleep.md').raw,
+      focused: document.activeElement === text,
+      atEnd: !!text && text.selectionStart === text.value.length,
+      noEditor: !('editor' in a),
+      left,
+    };
+    workspace.hidden = true;
+    document.activeElement?.blur?.();
+    return out;
   });
   check(
-    'editing existing text: ← moves the cursor, ⌫ deletes there and typing goes in there',
-    ed.before.length > 4 && ed.typed === ed.before.slice(0, 2) + 'Z' + ed.before.slice(3) && ed.caret === 4,
-    JSON.stringify({ typed: ed.typed.slice(0, 20), before: ed.before.slice(0, 20), caret: ed.caret }),
+    '"Edit ↗" on a card opens that note in the 2D page, its text ready to type in (no editor in the headset)',
+    ed.shown && ed.raw && ed.focused && ed.atEnd && ed.noEditor && ed.left === 1,
+    JSON.stringify(ed),
   );
-  check('the headset keyboard has taken back all it typed: the panel ⌫ lights up to delete further', !ed.litBefore && ed.lit, JSON.stringify(ed));
   // The Quest system keyboard, played back as the device logs show it: it keeps its own buffer and
   // on every key clears the field and writes the whole buffer (cursor reported at 0); a Backspace with
   // its buffer empty sends nothing at all, not even a key-down. Keys come every 50 ms
@@ -668,115 +663,6 @@ async function immersive(browser) {
     quest.join('|') ===
       'Walking helps @14|Walking helps  @15|Walking helps  x@16|Walking helps  @15|Walking helps @14|Walking helps@13|Walking helps@13|Walking helps@13|Walking helps@13|Walking helps@13|Walking helpsy@14',
     quest.join('|'),
-  );
-  // Changing text the headset keyboard never typed: select it on the panel (double pinch = word,
-  // drag across it, "Sentence"), then the Quest keyboard's typing replaces it and ⌫ removes it
-  const sel = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    a.openEditor('Sleep.md');
-    a.input.setText('Sleep helps memory. Naps help too.');
-    a.onEditor('type');
-    const f = a.input.field;
-    let buf = '';
-    const write = (v) => {
-      f.value = v;
-      f.setSelectionRange(0, 0);
-      f.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
-    };
-    const key = async (ch) => {
-      buf += ch;
-      write('');
-      write(buf);
-      await wait(50);
-    };
-    // a double pinch on "memory": the word is selected, nothing changes yet
-    a.input.setCaret(14);
-    a.input.selectWord(14);
-    await wait(60);
-    const word = { sel: a.input.selection, text: a.input.text, drawn: a.editor.model.sel };
-    await key('s');
-    await key('l');
-    const replaced = a.input.text;
-    // drag across "Naps" on the panel (canvas points from the text box layout)
-    a.editor.update();
-    const spot = (i) => {
-      for (let x = 0; x < 1000; x += 2) if ((a.editor.caretAtPoint({ x: 70 + x, y: 146 + 38 }) ?? -1) >= i) return { x: 70 + x, y: 146 + 38 };
-      return null;
-    };
-    const t = a.input.text;
-    const from = spot(t.indexOf('Naps'));
-    const to = spot(t.indexOf('Naps') + 4);
-    a.editor.onSelectDrag(from, to, true);
-    const dragged = a.input.selection ? t.slice(...a.input.selection) : null;
-    // ⌫ on the panel removes the whole selection, with the keyboard's buffer long empty
-    a.onEditor('back');
-    const cut = a.input.text;
-    // "Sentence" selects the first sentence; typing replaces it
-    a.input.setCaret(2);
-    a.onEditor('sentence');
-    const sentence = a.input.selection ? a.input.text.slice(...a.input.selection) : null;
-    a.editor.lastPoint = from;
-    a.textTap = null;
-    a.onEditor('type'); // a pinch drops the selection again (the cursor goes where it landed)
-    const dropped = a.input.selection;
-    a.closeEditor();
-    return { word, replaced, dragged, cut, sentence, dropped };
-  });
-  check(
-    'a double pinch selects a word; the headset keyboard then types over it (text it never typed itself)',
-    JSON.stringify(sel.word.sel) === '[12,18]' &&
-      sel.word.text === 'Sleep helps memory. Naps help too.' &&
-      !!sel.word.drawn &&
-      sel.replaced === 'Sleep helps sl. Naps help too.',
-    JSON.stringify(sel),
-  );
-  check(
-    'dragging across the text selects it, and the panel ⌫ removes the whole selection',
-    sel.dragged === 'Naps' && sel.cut === 'Sleep helps sl.  help too.',
-    JSON.stringify(sel),
-  );
-  check(
-    '"Sentence" selects the sentence around the cursor; a pinch drops the selection',
-    sel.sentence === 'Sleep helps sl.' && sel.dropped === null,
-    JSON.stringify(sel),
-  );
-  // the same with a real hand: pinch on the text, drag the ray along it, let go
-  const rayDrag = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    a.openEditor('Sleep.md');
-    a.input.setText('Sleep helps memory. Naps help too.');
-    await wait(600);
-    const ed = a.editor;
-    const V = ed.mesh.position.constructor;
-    const Q = ed.mesh.quaternion.constructor;
-    const at = (px, py) => ed.mesh.localToWorld(new V((px / 1100 - 0.5) * ed.widthM, (0.5 - py / 1180) * ed.heightM, 0));
-    const hand = window.IWER_DEVICE.hands.right;
-    const from = ed.mesh.position.clone().add(new V(0.12, 0.25, 0.45));
-    const aim = (t) => {
-      hand.position.set(from.x, from.y, from.z);
-      const q = new Q().setFromUnitVectors(new V(0, 0, -1), t.clone().sub(from).normalize());
-      hand.quaternion.set(q.x, q.y, q.z, q.w);
-    };
-    aim(at(80, 184));
-    await wait(400);
-    hand.updatePinchValue(1);
-    await wait(250);
-    for (let x = 80; x <= 330; x += 25) {
-      aim(at(x, 184));
-      await wait(70);
-    }
-    hand.updatePinchValue(0);
-    await wait(300);
-    const out = { sel: a.input.selection, text: a.input.text, keyboard: a.input.typing };
-    a.closeEditor();
-    return out;
-  });
-  check(
-    'with a hand: pinching the text and dragging along it selects that stretch (and asks for the keyboard)',
-    !!rayDrag.sel && rayDrag.sel[0] <= 1 && rayDrag.sel[1] >= 6 && rayDrag.keyboard,
-    JSON.stringify(rayDrag),
   );
   // Every one-line field (Find, a new name, a wall's name, a link's reason): the headset keyboard
   // sends Return BEFORE it hands its text over (with no input event). Finishing on Return must wait
@@ -1769,6 +1655,13 @@ async function editing(browser) {
       c.clickAt(r.x, r.y);
     }, id);
   await page.evaluate(() => window.netnote.app.select('Habit loop.md'));
+  // every action on a card has its button (none pushed off the top row)
+  const buttons = await page.evaluate(() => {
+    const c = window.netnote.app.cards[0];
+    c.repaint();
+    return ['append', 'pin', 'wall', 'delete', 'rename', 'path', 'edit'].filter((id) => !c.regionCenter(id));
+  });
+  check('a card shows all its buttons: Add, Edit, Pin, To wall, Delete, Rename, Path to…', buttons.length === 0, JSON.stringify(buttons));
   await press('rename');
   await page.waitForTimeout(200);
   await page.evaluate(() => window.netnote.app.input.clear());
@@ -2464,61 +2357,23 @@ async function explore(browser) {
   check('it steps aside while you write', writing.composer && !writing.companion.visible, JSON.stringify({ composer: writing.composer, ...writing.companion }));
   await app(() => window.netnote.app.cancelComposer());
   await page.waitForTimeout(200);
-  // editing a note block by block
+  // adding to a note: "Add" opens the writing card for it, and what is written goes at the end
   await app(() => window.netnote.app.select('Walking.md'));
   await page.waitForTimeout(300);
-  const ed = await app(() => {
+  const added = await app(async () => {
     const a = window.netnote.app;
     const c = a.cards[0];
     c.repaint();
-    const r = c.regionCenter('edit');
+    const r = c.regionCenter('append');
     c.clickAt(r.x, r.y);
-    const e = a.editor;
-    e.repaint();
-    return { open: e.mesh.visible, blocks: e.model.blocks.length };
-  });
-  check('"Edit" opens the note block by block', ed.open && ed.blocks >= 2, `${ed.blocks} blocks`);
-  // the cursor: pinch inside the text to put it there, then type — the words go in at that spot
-  await app(() => {
-    const a = window.netnote.app;
-    const e = a.editor;
-    e.repaint();
-    const b = e.regionCenter('block', '1');
-    e.clickAt(b.x, b.y);
-    a.input.setText('Walking clears the head.');
-    e.repaint();
-    const y = 146 + 38; // the first line of the text box
-    let x = 60;
-    while (x < 600 && e.caretAtPoint({ x, y }) !== 'Walking'.length) x += 2;
-    e.clickAt(x, y);
-  });
-  await page.waitForTimeout(150);
-  await page.keyboard.type(' often');
-  await page.waitForTimeout(150);
-  const cur = await app(() => ({ text: window.netnote.app.input.text, caret: window.netnote.app.input.caret }));
-  check('pinching inside the text moves the cursor there, and typing inserts at it', cur.text === 'Walking often clears the head.', JSON.stringify(cur));
-  const edited = await app(async () => {
-    const a = window.netnote.app;
-    const e = a.editor;
-    const press = (id, data) => {
-      e.repaint();
-      const r = e.regionCenter(id, data);
-      e.clickAt(r.x, r.y);
-    };
-    press('block', '1');
-    const was = a.input.text;
-    a.input.clear();
+    const open = a.composer.mesh.visible && a.writeMode?.kind === 'append';
     a.input.setText('Walking loosens a stuck thought.');
-    press('save');
-    await new Promise((r) => setTimeout(r, 800));
+    a.onComposer('save');
+    await new Promise((res) => setTimeout(res, 800));
     const raw = window.netnote.library.vault.notes.get('Walking.md').raw;
-    return { was, raw, open: e.mesh.visible };
+    return { open, end: raw.trimEnd().endsWith('Walking loosens a stuck thought.'), front: raw.startsWith('---\ncreated:') };
   });
-  check(
-    'changing one block and saving rewrites just that block',
-    !edited.open && edited.raw.includes('Walking loosens a stuck thought.') && !edited.raw.includes(edited.was) && edited.raw.startsWith('---\ncreated:'),
-    edited.was.slice(0, 40),
-  );
+  check('"Add" on a card writes more at the end of that note (what was there stays)', added.open && added.end && added.front, JSON.stringify(added));
   // the companion: beside the card, on top, with buttons that act
   await app(() => window.netnote.app.onTool('pet'));
   await app(() => window.netnote.app.onTool('pet'));

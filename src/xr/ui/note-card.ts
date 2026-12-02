@@ -119,34 +119,44 @@ export class NoteCard extends Surface {
 
     // actions
     const actions: [string, string, 'primary' | 'ghost' | 'gold'][] = [
-      ['edit', tr.edit, 'primary'],
+      ['append', tr.addToNote, 'primary'],
+      ['edit', tr.editIn2D, 'ghost'],
       ['pin', m.pinned ? tr.unpin : tr.pin, 'ghost'],
       ['wall', m.onWall ? tr.offWall : tr.toWall, m.onWall ? 'gold' : 'ghost'],
     ];
     let x = PAD;
     for (const [id, label, style] of actions) {
       ctx.font = font(30, 600);
-      const w = Math.max(130, ctx.measureText(label).width + 56);
+      const w = Math.max(110, ctx.measureText(label).width + 44);
       const r = { x, y: 160, w, h: 66 };
       drawButton(ctx, r, label, style, this.isHover(id), 30);
       this.hit({ id, ...r });
-      x += w + 18;
+      x += w + 12;
     }
-    // rename and delete, small, on the right (delete asks once more on the card itself)
-    let rx = W - PAD;
-    for (const [id, label, style] of [
+    // smaller, on the right: delete (it asks once more on the card itself), rename, a path
+    const small = [
       ['delete', this.confirmDelete ? tr.deleteConfirm : tr.deleteNote, this.confirmDelete ? 'danger' : 'ghost'],
       ['rename', tr.rename, 'ghost'],
       ['path', tr.pathTo, this.pathPicking ? 'gold' : 'ghost'],
-    ] as const) {
-      ctx.font = font(25, 600);
-      const w = ctx.measureText(label).width + 34;
+    ] as const;
+    // as large as fits in what the row leaves (down to 18 px)
+    let size = 23;
+    const room = W - PAD - x;
+    const need = (px: number): number => {
+      ctx.font = font(px, 600);
+      return small.reduce((a, [, label]) => a + ctx.measureText(label).width + 26 + 8, 0);
+    };
+    while (size > 18 && need(size) > room) size--;
+    let rx = W - PAD;
+    for (const [id, label, style] of small) {
+      ctx.font = font(size, 600);
+      const w = ctx.measureText(label).width + 26;
       rx -= w;
       if (rx < x) break;
       const r = { x: rx, y: 166, w, h: 56 };
-      drawButton(ctx, r, label, style, this.isHover(id), 25);
+      drawButton(ctx, r, label, style, this.isHover(id), size);
       this.hit({ id, ...r });
-      rx -= 10;
+      rx -= 8;
     }
 
     // body (scrollable)

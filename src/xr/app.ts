@@ -127,8 +127,6 @@ const PULL_LABEL: LabelStyle = { px: 44, weight: 600, color: '#5ff2ff', pill: 'r
 const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: COLORS.gold, pill: 'rgba(5,8,18,0.62)', maxWidth: 980 };
 import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
-import { NoteEditor } from './ui/note-editor';
-import { joinBlocks, splitBlocks } from '../core/markdown/blocks';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
 import { countAt, nextTourStop, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
 
@@ -178,8 +176,7 @@ type WriteMode =
   | { kind: 'search' }
   | { kind: 'answer'; paths: string[]; question: string }
   | { kind: 'rename'; path: string }
-  | { kind: 'wallName' }
-  | { kind: 'edit'; path: string; front: string; blocks: string[]; index: number; dirty: boolean };
+  | { kind: 'wallName' };
 
 interface WallZoom {
   z: number;
@@ -194,6 +191,8 @@ const tmp = new Vector3();
 export interface AppOptions {
   /** called when the user asks to leave the immersive session */
   onExit?: () => void;
+  /** called when the user asks to change what a note says (that is done in the 2D page) */
+  onEdit?: (path: string) => void;
 }
 
 /** the headset guide was finished on this device */
@@ -250,7 +249,6 @@ export class NetNoteApp {
   readonly tethers = new Tethers();
   readonly sound = new Sound();
   readonly tools = new ToolsRow();
-  readonly editor = new NoteEditor();
   readonly companion = new Companion();
   readonly brain: CompanionBrain;
   /** card motion: where each shelf card is gliding to, when it appeared, when its note changed */
@@ -425,8 +423,7 @@ export class NetNoteApp {
     let bufferToast = 0;
     this.input.onBufferEmptied = () => {
       if (!this.world.session) return;
-      if (this.editor.mesh.visible) this.editor.lightBack();
-      else if (performance.now() - bufferToast > 20000) {
+      if (performance.now() - bufferToast > 20000) {
         bufferToast = performance.now();
         this.toast(t().kbBufferOut);
       }
@@ -557,18 +554,6 @@ export class NetNoteApp {
     this.pullReadout.sprite.visible = false;
     scene.add(this.tethers.lines);
     this.register(this.tools.mesh, true); // the More row belongs to the menu bar
-    this.register(this.editor.mesh, false);
-    this.editor.mesh.visible = false;
-    this.editor.onAction = (id, data) => this.onEditor(id, data);
-    // a pinch dragged across the text selects it (typing or ⌫ then replaces it)
-    this.editor.onSelectDrag = (from, to, done) => {
-      if (this.writeMode?.kind !== 'edit') return;
-      const a = this.editor.caretAtPoint(from);
-      const b = this.editor.caretAtPoint(to);
-      if (a === null || b === null) return;
-      this.input.select(a, b);
-      if (done) this.input.showKeyboard();
-    };
     this.tools.mesh.visible = false;
     this.tools.onAction = (id) => this.onTool(id as ToolAction);
     this.register(this.companion.group, false);
@@ -845,7 +830,6 @@ export class NetNoteApp {
       this.dock,
       this.tools,
       this.composer,
-      this.editor,
       this.search,
       this.insightsPanel,
       this.wallBar,
@@ -864,9 +848,7 @@ export class NetNoteApp {
     this.updateBackHold();
     this.updateKbLog();
     if (this.composer.mesh.visible) this.composer.tick(dt);
-    if (this.editor.mesh.visible) this.editor.tick(dt);
     for (const c of this.cards) c.glide(dt);
-    this.editor.glide(dt);
     this.insightsPanel.glide(dt);
     this.updateLens(dt, eye, quat, reduced);
     this.updateConnect();
@@ -1521,8 +1503,12 @@ export class NetNoteApp {
         else this.pinned.add(path);
         this.showCard(path, card);
         break;
+      case 'append':
+        // more for the note, written fresh (the headset keyboard does that well)
+        this.openComposer({ kind: 'append', path }, '');
+        break;
       case 'edit':
-        this.openEditor(path);
+        this.editIn2D(path);
         break;
       case 'rename':
         this.openComposer({ kind: 'rename', path }, this.library.vault?.notes.get(path)?.name ?? '');
@@ -1706,7 +1692,7 @@ export class NetNoteApp {
     let skippable = false;
     let accent: string = COLORS.accent;
     if (mode.kind === 'append') {
-      title = tr.edit;
+      title = tr.addToNote;
       context = vault.notes.get(mode.path)?.name ?? '';
       accent = this.graph.colorOf(mode.path);
     } else if (mode.kind === 'reason') {
@@ -1757,7 +1743,7 @@ export class NetNoteApp {
   /** ?kbdebug: stack the field's log above the panel you write in. */
   private updateKbLog(): void {
     if (!this.kbLog.length) return;
-    const panel = this.editor.mesh.visible ? this.editor : this.composer.mesh.visible ? this.composer : this.search.mesh.visible ? this.search : null;
+    const panel = this.composer.mesh.visible ? this.composer : this.search.mesh.visible ? this.search : null;
     const eye = this.headPose().pos;
     this.kbLog.forEach((l, i) => {
       l.label.sprite.visible = !!panel && !!l.text;
@@ -1770,62 +1756,18 @@ export class NetNoteApp {
     });
   }
 
-  /** Is a writing panel (the writing card or the note editor) open? */
   /** Is the outline drawn around tracked hands? (Not in mixed reality: you see your real hands.) */
   get handOutline(): boolean {
     return outlineMaterial.visible;
   }
 
   get writing(): boolean {
-    return this.composer.mesh.visible || this.editor.mesh.visible;
+    return this.composer.mesh.visible;
   }
 
-  // ---------- editing a note, block by block ----------
-
-  private openEditor(path: string): void {
-    const note = this.library.vault?.notes.get(path);
-    if (!note) return;
-    this.closeComposer();
-    const { front, blocks } = splitBlocks(note.raw);
-    // a title-only note still gets a block to write in
-    if (!blocks.length) blocks.push('');
-    const mode: WriteMode = { kind: 'edit', path, front, blocks, index: blocks.length - 1, dirty: false };
-    this.writeMode = mode;
-    const render = (): void => {
-      if (this.writeMode !== mode) return;
-      if (this.input.text !== mode.blocks[mode.index]) {
-        mode.blocks[mode.index] = this.input.text;
-        mode.dirty = true;
-      }
-      this.editor.set({
-        name: note.name,
-        accent: this.graph.colorOf(path),
-        blocks: mode.blocks,
-        index: mode.index,
-        text: this.input.text,
-        caret: this.input.caret,
-        sel: this.input.selection,
-        keyboardOpen: this.input.typing,
-        dirty: mode.dirty,
-      });
-    };
-    this.input.begin(mode.blocks[mode.index]!, render, { multiline: true });
-    this.input.onSubmit = () => void this.saveEditor();
-    this.input.onCancel = () => this.closeEditor();
-    render();
-    const p = shelfPoint(this.home, 0, -0.06, 0.66);
-    this.editor.mesh.position.copy(p);
-    faceTowards(this.editor.mesh, this.home.position);
-    this.editor.mesh.visible = true;
-    this.dock.mesh.visible = false;
-    this.tools.mesh.visible = false;
-    if (!this.immersive) this.input.showKeyboard();
-  }
-
-  /** A pinch on the text: put the cursor where it landed, and bring up the keyboard. */
-  /** Holding ⌫ (the editor's or the writing panel's): one character, then after 0.45 s a steady run. */
+  /** Holding ⌫ on the writing panel: one character, then after 0.45 s a steady run. */
   private updateBackHold(): void {
-    const held = (this.editor.mesh.visible && this.editor.pressedId === 'back') || (this.composer.mesh.visible && this.composer.pressedId === 'delete');
+    const held = this.composer.mesh.visible && this.composer.pressedId === 'delete';
     const now = performance.now();
     const h = this.backHold;
     if (!held) {
@@ -1847,120 +1789,23 @@ export class NetNoteApp {
     }
   }
 
-  /** the last pinches on the text (a double pinch selects a word, a triple its sentence) */
-  private textTap: { t: number; at: number; n: number } | null = null;
-
+  /** A pinch on the text: put the cursor where it landed, and bring up the keyboard. */
   private placeCaret(at: number | null): void {
     if (at !== null) this.input.setCaret(at);
     this.input.showKeyboard();
   }
 
-  private onEditor(id: string, data: string | undefined): void {
-    const mode = this.writeMode;
-    if (mode?.kind !== 'edit') return;
-    const choose = (i: number): void => {
-      mode.blocks[mode.index] = this.input.text;
-      mode.index = Math.max(0, Math.min(mode.blocks.length - 1, i));
-      this.input.setText(mode.blocks[mode.index]!);
-    };
-    switch (id) {
-      case 'type': {
-        // one pinch puts the cursor; a second on the same spot selects the word, a third its sentence
-        const at = this.editor.caretAtPoint(this.editor.lastPoint);
-        const now = performance.now();
-        const tap = this.textTap;
-        const again = tap && at !== null && now - tap.t < 500 && Math.abs(tap.at - at) <= 2;
-        this.textTap = at === null ? null : { t: now, at, n: again ? tap.n + 1 : 1 };
-        if (again && tap.n === 1) {
-          this.input.selectWord(tap.at);
-          this.input.showKeyboard();
-        } else if (again && tap.n >= 2) {
-          this.input.selectSentence(tap.at);
-          this.input.showKeyboard();
-        } else this.placeCaret(at);
-        break;
-      }
-      case 'sentence':
-        this.input.selectSentence();
-        break;
-      case 'all':
-        this.input.selectAll();
-        break;
-      case 'block':
-        choose(Number(data));
-        break;
-      case 'prev':
-        choose(mode.index - 1);
-        break;
-      case 'next':
-        choose(mode.index + 1);
-        break;
-      case 'left':
-        this.input.moveCaret(-1);
-        break;
-      case 'right':
-        this.input.moveCaret(1);
-        break;
-      case 'back':
-        if (!this.backHold.repeated) this.input.backspace();
-        break;
-      case 'word':
-        this.input.deleteWord();
-        break;
-      case 'clear':
-        this.input.clear();
-        break;
-      case 'below':
-        mode.blocks[mode.index] = this.input.text;
-        mode.blocks.splice(mode.index + 1, 0, '');
-        mode.dirty = true;
-        choose(mode.index + 1);
-        this.input.showKeyboard();
-        break;
-      case 'remove':
-        mode.blocks.splice(mode.index, 1);
-        if (!mode.blocks.length) mode.blocks.push('');
-        mode.dirty = true;
-        mode.index = Math.min(mode.index, mode.blocks.length - 1);
-        this.input.setText(mode.blocks[mode.index]!);
-        break;
-      case 'save':
-        void this.saveEditor();
-        break;
-      case 'cancel':
-        this.closeEditor();
-        break;
-    }
-  }
-
-  private async saveEditor(): Promise<void> {
-    if (this.writeMode?.kind !== 'edit' || this.saving) return;
-    this.saving = true;
-    try {
-      await this.input.flush();
-    } finally {
-      this.saving = false;
-    }
-    const mode = this.writeMode;
-    if (mode?.kind !== 'edit') return;
-    mode.blocks[mode.index] = this.input.end();
-    const raw = joinBlocks({ front: mode.front, blocks: mode.blocks });
-    this.closeEditor();
-    try {
-      await this.library.saveNote(mode.path, raw);
-      this.toast(t().saved);
-      this.brain.saved(performance.now());
-      this.showCard(mode.path);
-    } catch (e) {
-      this.toast(e instanceof Error ? e.message : String(e));
-    }
-  }
-
-  private closeEditor(): void {
+  /**
+   * Changing what a note already says happens in the 2D page (the headset's keyboard cannot take the
+   * text that is there, so in here you could only add to it): leave the room and open it there, ready
+   * to write. New notes, notes on links and links themselves are still written in here.
+   */
+  editIn2D(path: string): void {
     this.input.end();
-    this.editor.mesh.visible = false;
-    this.dock.mesh.visible = !this.dockHidden;
-    if (this.writeMode?.kind === 'edit') this.writeMode = null;
+    this.closeComposer();
+    this.sound.play('select', this.home.position, null);
+    if (this.immersive) this.world.exitXR();
+    this.opts.onEdit?.(path);
   }
 
   private onComposer(id: string): void {

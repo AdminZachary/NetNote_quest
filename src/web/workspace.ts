@@ -261,6 +261,23 @@ export class Workspace {
     this.renderSide();
   }
 
+  /** Open a note ready to write in (from the headset: its text, with the cursor at the end). */
+  async edit(path: string): Promise<void> {
+    if (this.graphing) this.setGraph(false);
+    if (path === this.current) {
+      this.mode = 'edit';
+      this.renderMain();
+    } else {
+      this.mode = 'edit';
+      await this.open(path);
+    }
+    const text = this.els.text;
+    if (!text) return;
+    text.focus();
+    text.setSelectionRange(text.value.length, text.value.length);
+    text.scrollTop = text.scrollHeight;
+  }
+
   // ---------- top bar ----------
 
   private renderTop(): void {

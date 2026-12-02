@@ -100,6 +100,12 @@ async function main(): Promise<void> {
       // carry on with the note you were looking at inside
       if (app?.graph.selected) void workspace.open(app.graph.selected);
     },
+    // changing what a note says: in the 2D page, opened ready to write
+    onEdit: (path) => {
+      landing.hidden = true;
+      workspace.hidden = false;
+      void workspace.edit(path);
+    },
   });
 
   const open = async (id: string): Promise<void> => {
