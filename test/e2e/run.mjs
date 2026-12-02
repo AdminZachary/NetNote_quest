@@ -1059,6 +1059,36 @@ async function cardsInAir(browser) {
     clicked?.[0] === strip.path && clicked.length === 3,
     JSON.stringify({ strip, clicked }),
   );
+  // a flick at a stack takes the card on top first; both hands pressed together on it close the rest
+  const gone = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const deck = app.decks.decks[0];
+    const before = deck.cards.map((c) => c.path);
+    const V = deck.base.p.constructor;
+    // aimed at a card behind (its strip), from in front
+    const behind = deck.cards[1];
+    const aimAt = behind.mesh.position.clone();
+    const from = new V(0, 1.3, -0.3);
+    const flicked = app.flickAway(from, aimAt.clone().sub(from).normalize());
+    await wait(100);
+    const left = app.decks.of(behind)?.cards.map((c) => c.path) ?? [behind.path];
+    const rest = left.slice();
+    const squashed = app.squashAway(from, aimAt.clone().sub(from).normalize());
+    await wait(600);
+    const stillOpen = rest.filter((p) => app.cards.some((c) => c.path === p));
+    return { before, flicked, left, squashed, stillOpen };
+  });
+  check(
+    'a flick at a stack of cards blows away the one on top first, even aimed at one behind',
+    gone.flicked === gone.before[0] && gone.left.length === gone.before.length - 1 && !gone.left.includes(gone.flicked),
+    JSON.stringify(gone),
+  );
+  check(
+    'both hands pressed together on a stack close all of its cards (each goes back into its star)',
+    gone.squashed.length === gone.left.length && gone.stillOpen.length === 0,
+    JSON.stringify(gone),
+  );
   // piles on the wall: let a card go right on top of one hanging there, then another
   const pile = await page.evaluate(async () => {
     const { app } = window.netnote;
@@ -1087,20 +1117,25 @@ async function cardsInAir(browser) {
     await wait(1200);
     const order = app.wallPiles.of(x)?.cards.map((c) => c.path);
     const where = (c) => app.locateOnWall(c.mesh.position);
-    // roll: the card's up direction leaning sideways (positive = leaning left)
-    const roll = (c) => {
-      const up = new c.mesh.position.constructor(0, 1, 0).applyQuaternion(c.mesh.quaternion);
-      const right = new c.mesh.position.constructor(1, 0, 0).applyQuaternion(c.mesh.quaternion);
-      return Math.atan2(-up.dot(new c.mesh.position.constructor(right.x, 0, right.z).normalize()), up.y);
-    };
-    const fan = [z, y, x].map((c) => ({ az: where(c).az, r: where(c).r, roll: roll(c) }));
+    // stacked like a deck in the air: the top card in front and clear, the ones behind higher (their
+    // title strips show), nearer the wall, smaller, dimmer and blurred
+    const blurOf = (c) => c.blurred && c.mesh.material.map.image !== c.canvas;
+    const fan = [z, y, x].map((c) => ({
+      az: where(c).az,
+      r: where(c).r,
+      top: c.mesh.position.y + (c.heightM * c.mesh.scale.y) / 2,
+      scale: c.mesh.scale.x,
+      dim: c.mesh.material.opacity,
+      blur: blurOf(c),
+      up: new c.mesh.position.constructor(0, 1, 0).applyQuaternion(c.mesh.quaternion).y,
+    }));
     const sameSpot = [y, z].every((c) => app.onWall.get(c).az === spot.az && app.onWall.get(c).h === spot.h);
     const chip = app.pileChips.find((k) => k.mesh.visible);
     const chipLabel = chip ? { count: chip.count, open: chip.open } : null;
     // a button on a folded pile card does nothing
     app.onCard(z, 'wall');
     const stillOnWall = app.onWall.has(z);
-    // point the hand at the top card of the fan and pinch: the pile spreads out
+    // point the hand at the top card of the pile and pinch: the pile spreads out
     const target = z.mesh.position.clone();
     const V = target.constructor;
     const Q = z.mesh.quaternion.constructor;
@@ -1117,12 +1152,17 @@ async function cardsInAir(browser) {
     JSON.stringify(pile),
   );
   check(
-    'a pile on the wall hangs folded like a hand of cards: fanned left to right, rolled outwards, with a tab saying how many',
-    pile.fan[0].az > pile.fan[1].az + 2 &&
-      pile.fan[1].az > pile.fan[2].az + 2 &&
-      pile.fan[0].roll < -0.05 &&
-      pile.fan[2].roll > 0.05 &&
-      Math.abs(pile.fan[1].roll) < 0.02 &&
+    'a pile on the wall stacks like a deck in the air: top card clear in front, the ones behind stepped up (titles show), smaller, dimmer, blurred; a tab says how many',
+    pile.fan.every((f) => Math.abs(f.az - pile.fan[0].az) < 0.5 && f.up > 0.97) &&
+      pile.fan[1].top > pile.fan[0].top + 0.015 &&
+      pile.fan[2].top > pile.fan[1].top + 0.015 &&
+      pile.fan[0].r < pile.fan[1].r &&
+      pile.fan[1].r < pile.fan[2].r &&
+      pile.fan[1].scale < pile.fan[0].scale &&
+      pile.fan[1].dim < 0.85 &&
+      !pile.fan[0].blur &&
+      pile.fan[1].blur &&
+      pile.fan[2].blur &&
       pile.chipLabel?.count === 3 &&
       !pile.chipLabel.open &&
       pile.stillOnWall,
@@ -1179,9 +1219,9 @@ async function cardsInAir(browser) {
     JSON.stringify(spread.row) + ' open ' + spread.isOpen + ' chip ' + spread.chipOpen,
   );
   check(
-    'the tab folds the pile back into its fan; the pile is saved with the wall and hangs again as the same pile',
+    'the tab stacks the pile again; the pile is saved with the wall and hangs again as the same pile',
     spread.folded &&
-      gap(spread.foldedAz[0], spread.foldedAz[1]) < pile.cw * 0.6 &&
+      gap(spread.foldedAz[0], spread.foldedAz[1]) < 0.01 &&
       spread.saved.length === 3 &&
       new Set(spread.saved.map((s) => s.split('@')[1])).size === 1 &&
       spread.saved[0].startsWith('Caffeine.md') &&

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from '@iwsdk/core';
-import { Decks, easeOutQuint, fanSlot, flipPath, onTopOf, SNAP_GAP, snapTo, spreadSlot, stackSlot, toLocal } from '../../src/xr/cards/stack';
+import { Decks, easeOutQuint, flipPath, pileStackSlot, onTopOf, SNAP_GAP, snapTo, spreadSlot, stackSlot, toLocal } from '../../src/xr/cards/stack';
 
 const W = 0.7;
 const H = 0.875;
@@ -29,7 +29,6 @@ describe('snapping cards together', () => {
   it('far away, or far out of its plane, nothing happens', () => {
     expect(snapTo(at(W + 0.3, 0, 0), W, H, other, W, H)).toBeNull();
     expect(snapTo(at(0, 0, 0.5), W, H, other, W, H)).toBeNull();
-    expect(snapTo(at(W + 0.02, H, 0), W, H, other, W, H)).toBeNull(); // corner to corner
   });
 });
 
@@ -63,30 +62,43 @@ describe('a deck of cards', () => {
     expect(easeOutQuint(0.3)).toBeGreaterThan(0.8);
     for (let t = 0; t <= 1; t += 0.05) expect(easeOutQuint(t)).toBeLessThanOrEqual(1);
   });
-  it('a pile on the wall: fanned like a hand (top card right and in front), spread into a row when opened', () => {
+  it('a pile on the wall: stacked like a deck (top card clear and in front), spread into a row when opened', () => {
     const cw = 0.35;
     const ch = 0.44;
     const r = 1.3;
     const n = 4;
-    const fan = Array.from({ length: n }, (_, i) => fanSlot(i, n, ch, r));
-    // left to right from the bottom card to the top one, rolled outwards, the middle ones highest
-    for (let i = 1; i < n; i++) expect(fan[i - 1]!.daz).toBeGreaterThan(fan[i]!.daz);
-    expect(fan[0]!.roll).toBeLessThan(0);
-    expect(fan[n - 1]!.roll).toBeGreaterThan(0);
-    expect(fan[0]!.dr).toBeGreaterThan(fan[n - 1]!.dr);
-    expect(Math.max(...fan.map((f) => f.dh))).toBeLessThanOrEqual(0);
-    // overlapping (it is a pile), but each card shows a strip
-    const step = ((Math.abs(fan[0]!.daz - fan[1]!.daz) * Math.PI) / 180) * r;
-    expect(step).toBeLessThan(cw * 0.6);
-    expect(step).toBeGreaterThan(cw * 0.15);
+    const st = Array.from({ length: n }, (_, i) => pileStackSlot(i, ch));
+    for (let i = 1; i < n; i++) {
+      // each card behind: its top higher than the one in front of it (the title shows), nearer the wall, smaller, dimmer
+      expect(st[i]!.dh + (st[i]!.scale * ch) / 2).toBeGreaterThan(st[i - 1]!.dh + (st[i - 1]!.scale * ch) / 2 + 0.03);
+      expect(st[i]!.dr).toBeLessThan(st[i - 1]!.dr);
+      expect(st[i]!.dr).toBeGreaterThanOrEqual(0);
+      expect(st[i]!.scale).toBeLessThan(st[i - 1]!.scale);
+      expect(st[i]!.dim).toBeLessThan(1);
+    }
+    expect(st[0]).toMatchObject({ daz: 0, dh: 0, roll: 0, scale: 1, dim: 1 });
     // opened: a row without overlaps, off the wall, same order
     const row = Array.from({ length: n }, (_, i) => spreadSlot(i, n, cw, r));
     for (let i = 1; i < n; i++) expect((((row[i - 1]!.daz - row[i]!.daz) * Math.PI) / 180) * r).toBeGreaterThan(cw);
     expect(row.every((s) => s.dr > 0.05 && s.roll === 0)).toBe(true);
-    expect(fanSlot(0, 1, ch, r)).toEqual({ daz: 0, dh: 0, dr: 0, roll: 0 });
     // dropped on top of a card hanging there, or beside it
     expect(onTopOf({ az: -60, h: 0 }, { az: -61, h: 0.05 }, cw, ch, r)).toBe(true);
     expect(onTopOf({ az: -60, h: 0 }, { az: -80, h: 0 }, cw, ch, r)).toBe(false);
+  });
+  it('cards that touch at all snap: a corner overlapping goes edge to edge the shorter way', () => {
+    // overlapping its top-right corner, mostly to the right: pushed out to the right edge
+    const s1 = snapTo(at(W * 0.72, H * 0.7, 0.02), W, H, other, W, H);
+    expect(s1?.kind).toBe('right');
+    const l1 = toLocal(other, s1!.pose.p);
+    expect(l1.x).toBeCloseTo(W + SNAP_GAP);
+    expect(Math.abs(l1.y)).toBeLessThan(H); // still sharing part of the edge
+    // half over its top edge: above it
+    const s2 = snapTo(at(W * 0.4, H * 0.6, 0.02), W, H, other, W, H);
+    expect(s2?.kind).toBe('above');
+    // just touching corner to corner, a little apart: still drawn in
+    expect(snapTo(at(W + 0.03, H + 0.03, 0), W, H, other, W, H)).not.toBeNull();
+    // clearly apart: nothing
+    expect(snapTo(at(W * 2, H * 2, 0), W, H, other, W, H)).toBeNull();
   });
   it('keeps the order: put on top, bring one to the front, take one out', () => {
     const d = new Decks<string>();

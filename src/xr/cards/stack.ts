@@ -1,14 +1,14 @@
 /**
  * Several cards in the air, arranged like windows on a desk but in space:
- *   - edge snap: let a card go with an edge near another card's edge and it is drawn to it, edge to
- *     edge, in the same plane (a group, side by side or one above the other);
+ *   - edge snap: let a card go touching another card (or with an edge near one of its edges) and it
+ *     is drawn to it, edge to edge, in the same plane (a group, side by side or one above the other);
  *   - stack: let it go right over another card and it goes on top of it, like a deck: the front card
  *     is clear, the ones behind step back and up a little so their title strips show;
  *   - bring to front: pick a card behind (its top strip) and it glides forward into the front place
  *     while the one that was in front settles back, as windows do in the headset's own window stacks
  *     (no lift, no tilt: a short move through depth that eases out softly). Cards behind are blurred;
- *   - piles on the wall: drop a card onto one hanging there and they make a pile, fanned like a hand
- *     of cards; pinch the pile and it spreads out into a row, pinch "fold" and it fans back.
+ *   - piles on the wall: drop a card onto one hanging there and they make a pile, stacked like a deck
+ *     in the air; pinch the pile and it spreads out into a row, pinch "fold" and it stacks again.
  * Plain maths on poses (position + orientation of a card whose face looks along its local +z), so it
  * is unit-tested.
  */
@@ -80,6 +80,22 @@ export function snapTo(p: Vector3, w: number, h: number, other: CardPose, ow: nu
   if (Math.abs(l.x) < Math.max(w, ow) * 0.45 && upGap > -Math.min(h, oh) * 0.4 && upGap < SNAP_REACH) {
     const sy = Math.sign(l.y) || 1;
     const x = Math.abs(l.x) < Math.min(w, ow) * 0.18 ? 0 : l.x;
+    return { kind: sy > 0 ? 'above' : 'below', pose: { p: fromLocal(other, x, sy * ((h + oh) / 2 + SNAP_GAP), 0), q: other.q.clone() } };
+  }
+  // any other touch (overlapping a corner, or one card half over the other): pushed out the shorter
+  // way and drawn to that edge, keeping as much of the edge shared as it can
+  const ox = (w + ow) / 2 - Math.abs(l.x);
+  const oy = (h + oh) / 2 - Math.abs(l.y);
+  if (ox > -SNAP_REACH && oy > -SNAP_REACH) {
+    if (ox / (w + ow) <= oy / (h + oh)) {
+      const sx = Math.sign(l.x) || 1;
+      const lim = (h + oh) / 2 - Math.min(h, oh) * 0.25;
+      const y = Math.max(-lim, Math.min(lim, l.y));
+      return { kind: sx > 0 ? 'right' : 'left', pose: { p: fromLocal(other, sx * ((w + ow) / 2 + SNAP_GAP), y, 0), q: other.q.clone() } };
+    }
+    const sy = Math.sign(l.y) || 1;
+    const lim = (w + ow) / 2 - Math.min(w, ow) * 0.25;
+    const x = Math.max(-lim, Math.min(lim, l.x));
     return { kind: sy > 0 ? 'above' : 'below', pose: { p: fromLocal(other, x, sy * ((h + oh) / 2 + SNAP_GAP), 0), q: other.q.clone() } };
   }
   return null;
@@ -190,20 +206,20 @@ export interface PileSlot {
 const D2R = Math.PI / 180;
 
 /**
- * A folded pile: fanned like a hand of cards, around a point well below it, the top card (0) on the
- * right and in front. `ch` is a card's height on the wall, `radius` the wall's.
+ * A folded pile, stacked the same way as a deck in the air: the top card (0) in front and clear, each
+ * card behind stepped up (so its title strip shows), back towards the wall, smaller and dimmer.
  */
-export function fanSlot(i: number, n: number, ch: number, radius: number): PileSlot {
-  if (n <= 1) return { daz: 0, dh: 0, dr: 0, roll: 0 };
-  const step = Math.min(8 * D2R, (34 * D2R) / (n - 1));
-  const a = ((n - 1) / 2 - i) * step;
-  const pivot = ch * 2.1;
-  const x = pivot * Math.sin(a);
+export function pileStackSlot(i: number, ch: number): PileSlot & { scale: number; dim: number } {
+  const k = Math.min(i, STACK_SHOWN);
+  const scale = 1 - STEP_SCALE * k;
   return {
-    daz: x / radius / D2R,
-    dh: pivot * (Math.cos(a) - 1),
-    dr: 0.006 * (n - 1 - i),
-    roll: -a,
+    daz: 0,
+    dh: ch * (STEP_UP * k + (1 - scale) / 2),
+    // the top card a little off the wall, the ones behind nearer to it (never into it)
+    dr: STEP_BACK * (STACK_SHOWN - k) * 0.5 - (i > STACK_SHOWN ? 0.001 * (i - STACK_SHOWN) : 0),
+    roll: 0,
+    scale,
+    dim: i === 0 ? 1 : Math.max(0.35, 0.75 - 0.12 * (k - 1)),
   };
 }
 

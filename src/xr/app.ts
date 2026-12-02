@@ -83,7 +83,7 @@ import {
   Decks,
   easeOutBack,
   easeOutQuint,
-  fanSlot,
+  pileStackSlot,
   FLIP_SECONDS,
   flipPath,
   onTopOf,
@@ -102,6 +102,7 @@ import { InsightsPanel } from './ui/insights-panel';
 import { FIST_JOINTS, isFist } from './interaction/fist';
 import { CLAP_NEAR, CLAP_NEAR_PADS, ClapCounter } from './interaction/clap';
 import { FLICK_JOINTS, FlickDetector } from './interaction/flick';
+import { handShape, SQUASH_JOINTS, SquashDetector, type HandShape } from './interaction/squash';
 import { Shatter } from './motion/shatter';
 import { BootSequence, revealAt } from './motion/boot';
 import { findTable, findWall, type PlaneInfo, type TableSpot, type WallFit } from './mr/surfaces';
@@ -265,6 +266,10 @@ export class NetNoteApp {
     return this.clapper.trace;
   }
   private readonly flickers = { left: new FlickDetector(), right: new FlickDetector() };
+  /** both hands pressing a stack of cards flat */
+  readonly squasher = new SquashDetector();
+  /** the hands' shapes this frame (read once, for the squash and to keep it from counting as a clap) */
+  private shapes: { left: HandShape | null; right: HandShape | null } = { left: null, right: null };
   /** panels flicked away break into light */
   readonly shatter = new Shatter();
   /** waking the room up */
@@ -320,8 +325,6 @@ export class NetNoteApp {
   private pilePick: { pointerId: number; card: NoteCard } | null = null;
   /** when a pile was last spread or folded (the pinch that did it presses nothing on a card) */
   private pileTapAt = 0;
-  /** each pile card's roll in its fan, eased */
-  private pileRoll = new Map<NoteCard, number>();
   /** the tab under each pile */
   private pileChips: PileChip[] = [];
   private pileTop = new Map<PileChip, NoteCard>();
@@ -1203,7 +1206,6 @@ export class NetNoteApp {
     this.decks.remove(c);
     this.cardTween.delete(c);
     this.wallPiles.remove(c);
-    this.pileRoll.delete(c);
     this.hoveredCards.delete(c);
     this.zoom.delete(c);
     this.motion.delete(c);
@@ -1838,7 +1840,6 @@ export class NetNoteApp {
   private takeDown(card: NoteCard): void {
     if (!card.path || !this.onWall.delete(card)) return;
     this.wallPiles.remove(card);
-    this.pileRoll.delete(card);
     this.zoom.delete(card);
     card.mesh.scale.setScalar(1);
     this.pinned.add(card.path);
@@ -1866,7 +1867,6 @@ export class NetNoteApp {
       // pulled off the wall: it stays where you left it, pinned
       this.onWall.delete(card);
       this.wallPiles.remove(card);
-      this.pileRoll.delete(card);
       card.mesh.scale.setScalar(1);
       if (card.path) this.pinned.add(card.path);
       this.moved.add(card);
@@ -1961,7 +1961,7 @@ export class NetNoteApp {
     const now = performance.now();
     // the cards behind in a deck are blurred (only their title strip stays sharp); the one coming
     // forward clears at once
-    for (const c of this.cards) c.setBlurred(this.decks.isBehind(c) && this.cardTween.get(c)?.kind !== 'flip', SHARP_TOP);
+    for (const c of this.cards) c.setBlurred((this.decks.isBehind(c) && this.cardTween.get(c)?.kind !== 'flip') || this.behindInPile(c), SHARP_TOP);
     const k = reduced ? 1 : follow(MOTION.glide * 1.6, dt);
     for (const d of this.decks.decks) {
       d.cards.forEach((c, i) => {
@@ -2007,7 +2007,13 @@ export class NetNoteApp {
 
   // ---------- piles on the wall ----------
 
-  /** Is `c` in a pile on the wall that hangs folded (fanned)? */
+  /** Is `c` behind the top card of a folded pile on the wall (blurred, only its title strip shows)? */
+  private behindInPile(c: NoteCard): boolean {
+    const d = this.wallPiles.of(c);
+    return !!d && d !== this.openPile && d.cards[0] !== c;
+  }
+
+  /** Is `c` in a pile on the wall that hangs folded (stacked)? */
   pileFolded(c: NoteCard): boolean {
     const d = this.wallPiles.of(c);
     return !!d && d !== this.openPile;
@@ -2071,14 +2077,14 @@ export class NetNoteApp {
   }
 
   /** Where a wall card hangs when it is in a pile: fanned, or in the row of a spread pile. */
-  private pileSlot(c: NoteCard): (ReturnType<typeof fanSlot> & { folded: boolean; i: number; n: number }) | null {
+  private pileSlot(c: NoteCard): (ReturnType<typeof spreadSlot> & { folded: boolean; i: number; n: number; scale: number; dim: number }) | null {
     const d = this.wallPiles.of(c);
     if (!d) return null;
     const i = d.cards.indexOf(c);
     const n = d.cards.length;
     const folded = d !== this.openPile;
     const g = this.wallGeo;
-    return { ...(folded ? fanSlot(i, n, g.ch, g.radius) : spreadSlot(i, n, g.cw, g.radius)), folded, i, n };
+    return { ...(folded ? pileStackSlot(i, g.ch) : { ...spreadSlot(i, n, g.cw, g.radius), scale: 1, dim: 1 }), folded, i, n };
   }
 
   /** The tab under each pile: how many cards, spread / fold. */
@@ -2141,7 +2147,7 @@ export class NetNoteApp {
       if (c === carrying) continue;
       const pile = this.pileSlot(c);
       // a card you keep pointing at comes forward to reading size; it goes back when you look away
-      // (not in a folded pile: pointing at one of its cards only lifts it a little, as in a hand)
+      // (not in a folded pile: pointing at its top card only lifts it a little)
       const z = this.zoomOf(c);
       if (pile?.folded) {
         z.want = false;
@@ -2161,20 +2167,18 @@ export class NetNoteApp {
         }
       }
       z.z += ((z.want ? 1 : 0) - z.z) * Math.min(1, dt * 8);
-      const lift = pile?.folded && this.hoveredCards.has(c) ? 1 : 0;
+      // the top card of a folded pile lifts a little while you point at it
+      const lift = pile?.folded && pile.i === 0 && this.hoveredCards.has(c) ? 1 : 0;
       const at = pile ? { az: spot.az + pile.daz, h: spot.h + pile.dh + 0.035 * lift } : spot;
       const pose = this.wallGeo.pose(this.wall.origin, this.wall.yaw, at, z.z, (pile?.dr ?? 0) + 0.02 * lift);
       // a pile spreads out and folds back a little more slowly than a card follows the wall
       const k = Math.min(1, dt * (pile ? 9 : 12));
       c.mesh.position.lerp(tmp.set(pose.x, pose.y, pose.z), k);
-      c.mesh.scale.setScalar(c.mesh.scale.x + (pose.scale - c.mesh.scale.x) * k);
+      const scale = pose.scale * (pile?.scale ?? 1);
+      c.mesh.scale.setScalar(c.mesh.scale.x + (scale - c.mesh.scale.x) * k);
+      c.mesh.material.opacity += ((pile?.dim ?? 1) - c.mesh.material.opacity) * k;
       c.mesh.renderOrder = z.z > 0.05 ? 12.5 : pile ? (pile.folded ? 10 + (pile.n - pile.i) * 0.02 : 12) : 10;
       faceTowards(c.mesh, lookAt);
-      const roll = (this.pileRoll.get(c) ?? 0) + ((pile?.roll ?? 0) - (this.pileRoll.get(c) ?? 0)) * k;
-      if (Math.abs(roll) > 1e-4) {
-        this.pileRoll.set(c, roll);
-        c.mesh.rotateZ(roll);
-      } else this.pileRoll.delete(c);
     }
     this.updatePileChips(lookAt);
     const version = this.library.vault?.version ?? 0;
@@ -2299,7 +2303,6 @@ export class NetNoteApp {
     this.wallSwitching = true;
     this.wallPiles.clear();
     this.openPile = null;
-    this.pileRoll.clear();
     for (const c of [...this.onWall.keys()]) {
       this.onWall.delete(c);
       const k = this.cards.indexOf(c);
@@ -2722,8 +2725,13 @@ export class NetNoteApp {
         near = CLAP_NEAR_PADS;
       }
     }
-    // a pinch is not a clap (pulling a note's context closed brings the hands together too)
-    const blocked = this.pinches.left.on || this.pinches.right.on || !!this.pull;
+    // a pinch is not a clap (pulling a note's context closed brings the hands together too), and nor
+    // is pressing a stack flat (the hands stacked one above the other, palms up and down)
+    const jl = this.joints('left', [...SQUASH_JOINTS]);
+    const jr = this.joints('right', [...SQUASH_JOINTS]);
+    this.shapes = { left: jl ? handShape(jl) : null, right: jr ? handShape(jr) : null };
+    const squashing = !!this.shapes.left && !!this.shapes.right && SquashDetector.stacked(this.shapes.left, this.shapes.right);
+    const blocked = this.pinches.left.on || this.pinches.right.on || !!this.pull || squashing;
     const clap = this.clapper.feed(performance.now(), d, near, blocked);
     // asleep, the first clap is heard (a soft tick), so you know to clap once more
     if (clap === 'single' && this.asleep) this.sound.play('select', this.headPose().pos, null);
@@ -2820,6 +2828,37 @@ export class NetNoteApp {
       const f = this.flickers[h].feed(now, this.joints(h, [...FLICK_JOINTS]));
       if (f) this.flickAway(f.at, f.dir);
     }
+    const sq = this.squasher.feed(now, this.shapes.left, this.shapes.right);
+    if (sq) this.squashAway(sq.at, sq.dir);
+  }
+
+  /**
+   * Both hands pressed together on a stack of cards: the whole stack closes, each card going back into
+   * its star as light (front first, a beat apart). A single card or Find / the insights close too.
+   * Returns what closed (for the tests).
+   */
+  squashAway(from: Vector3, dir: Vector3): string[] {
+    const target = this.flickTarget(from, dir);
+    if (!target) return [];
+    const s = target.surface;
+    this.sound.play('whoosh', s.mesh.getWorldPosition(new Vector3()), this.world.session);
+    if (!(s instanceof NoteCard)) {
+      target.close();
+      return [s === this.search ? 'search' : 'insights'];
+    }
+    const stack = [...(this.decks.of(s)?.cards ?? [s])];
+    const reduced = reduceMotion();
+    stack.forEach((c, i) => {
+      const go = (): void => {
+        if (!this.cards.includes(c)) return;
+        this.closeCard(c);
+        this.layoutCards(false);
+      };
+      // the cards behind are pressed down onto the front one first, then all go
+      if (reduced || i === 0) go();
+      else setTimeout(go, i * 70);
+    });
+    return stack.map((c) => c.path ?? 'card');
   }
 
   /**
@@ -2857,8 +2896,12 @@ export class NetNoteApp {
 
   /** Blow away the panel a flick is aimed at; returns which one (for the tests), or null. */
   flickAway(from: Vector3, dir: Vector3): string | null {
-    const target = this.flickTarget(from, dir);
+    let target = this.flickTarget(from, dir);
     if (!target) return null;
+    // a stack of cards: the flick takes the one on top first
+    const deck = target.surface instanceof NoteCard ? this.decks.of(target.surface) : undefined;
+    const top = deck?.cards[0];
+    if (top && top !== target.surface) target = { surface: top, close: () => this.closeCard(top), hit: top.mesh.getWorldPosition(new Vector3()) };
     const s = target.surface;
     if (!reduceMotion()) this.shatter.burst(s.mesh, s.widthM * s.mesh.scale.x, s.heightM * s.mesh.scale.y, s.canvas, dir, target.hit);
     this.sound.play('whoosh', s.mesh.getWorldPosition(new Vector3()), this.world.session);
