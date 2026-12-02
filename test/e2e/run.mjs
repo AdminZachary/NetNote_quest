@@ -1289,18 +1289,31 @@ async function cardsInAir(browser) {
     const panels = [...(deck?.cards ?? [])];
     const hand = window.IWER_DEVICE.hands.right;
     const V = deck.base.p.constructor;
-    hand.quaternion.set(0, 0, 0, 1);
-    // put the hand so that the middle of its back is just in front of the stack
-    const want = deck.base.p.clone().add(new V(0, 0, 0.06).applyQuaternion(deck.base.q));
-    for (let i = 0; i < 4; i++) {
-      await wait(80);
-      const off = want.clone().sub(app.fists.right.at);
-      const p = hand.position;
-      hand.position.set(p.x + off.x, p.y + off.y, p.z + off.z);
-    }
+    // the hand down in front of you, its ray pointing at the stack (no need to reach it)
+    const Q = deck.base.q.constructor;
+    const from = new V(0.15, 1.2, -0.25);
+    hand.position.set(from.x, from.y, from.z);
+    const q = new Q().setFromUnitVectors(new V(0, 0, -1), deck.base.p.clone().sub(from).normalize());
+    hand.quaternion.set(q.x, q.y, q.z, q.w);
+    await wait(400);
+    const far = deck.base.p.distanceTo(from);
     app.fistOverride = { left: false, right: true };
-    await wait(150);
+    // a fist only takes hold once held a moment (a flick's wind-up, the thumb holding a finger back, is
+    // quicker); meanwhile the stack it points at lights up, and the fist has no ray (it clicks nothing)
+    await wait(80);
+    const early = !!app.grab;
+    const hover = app.grabHover.length;
+    const noRayYet = app.rayHidden.right;
+    await wait(330);
     const held = !!app.grab && app.grab.panels.length === names.length;
+    // and it shows it is held: squeezed smaller, a ring of light round the fist
+    const look = {
+      squeeze: +app.grabSqueeze.toFixed(2),
+      glow: app.grabRings[1].visible,
+      scale: +panels[0].mesh.scale.x.toFixed(2),
+      noRay: app.rayHidden.right && noRayYet,
+      far: +far.toFixed(2),
+    };
     // carried: the stack comes along with the hand
     const b0 = deck.base.p.clone();
     hand.position.set(hand.position.x, hand.position.y + 0.08, hand.position.z);
@@ -1315,21 +1328,38 @@ async function cardsInAir(browser) {
     app.fistOverride = { left: false, right: false };
     await wait(40);
     const crushing = app.crushed.size;
+    app.crushHomed = [];
     await wait(170);
     const mid = panels.map((c) => +c.mesh.scale.x.toFixed(2));
     await wait(700);
     const left = names.filter((p) => app.cards.some((c) => c.path === p));
+    const homed = [...app.crushHomed];
     app.fistOverride = null;
-    return { names, held, carried, crushing, mid, left, shatter: app.shatter.busy, letGo: app.lastLetGo };
+    await wait(200);
+    const gate = app.gestureGate.right.noFlickUntil > now && !app.rayHidden.right;
+    return { gate, names, hover, early, held, look, carried, crushing, mid, left, homed, shatter: app.shatter.busy, letGo: app.lastLetGo };
   });
   check(
-    'one hand closed on a stack holds it (the whole stack comes along as the hand moves)',
-    thrown.names.length >= 2 && thrown.held && thrown.carried > 0.05,
+    'a fist with its ray on a stack (from afar) lights its edges and loses its ray; held a moment it takes the stack, visibly (squeezed, light where it was taken), and the stack comes along',
+    thrown.names.length >= 2 &&
+      thrown.hover === thrown.names.length &&
+      !thrown.early &&
+      thrown.held &&
+      thrown.look.noRay &&
+      thrown.look.far > 0.5 &&
+      thrown.look.squeeze < 0.97 &&
+      thrown.look.glow &&
+      thrown.look.scale < 0.97 &&
+      thrown.carried > 0.05,
     JSON.stringify(thrown),
   );
   check(
-    'thrown away, the stack is crushed into a ball of light that bursts, and every panel in it closes',
-    thrown.crushing === thrown.names.length && thrown.mid.every((x) => x < 0.6) && thrown.left.length === 0,
+    "thrown away, the stack is crushed into a ball of light whose points stream back each to its own note's star, and every panel in it closes (the hand opening is not taken for a flick; the ray comes back)",
+    thrown.gate &&
+      thrown.crushing === thrown.names.length &&
+      thrown.mid.every((x) => x < 0.6) &&
+      thrown.left.length === 0 &&
+      [...thrown.homed].sort().join() === [...thrown.names].sort().join(),
     JSON.stringify(thrown),
   );
   // piles on the wall: let a card go right on top of one hanging there, then another

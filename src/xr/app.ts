@@ -21,6 +21,8 @@ import {
   LineBasicMaterial,
   Mesh,
   MeshBasicMaterial,
+  RingGeometry,
+  DoubleSide,
   PokeInteractable,
   Quaternion,
   Ray,
@@ -165,6 +167,8 @@ export const TOSS_SPEED = 1.3;
 export const THROW_SPEED = 1.0;
 /** a thrown stack is crushed into a ball of light in this long (ms), then it bursts */
 const CRUSH_MS = 300;
+/** a fist must be held this long on a stack before it takes hold (a flick's wind-up is shorter) */
+const GRAB_HOLD_MS = 200;
 
 type WriteMode =
   | { kind: 'new' }
@@ -466,6 +470,7 @@ export class NetNoteApp {
     this.insightsPanel.mesh.visible = false;
     this.insightsPanel.onAction = (id, data) => this.onInsights(id, data);
     scene.add(this.hint.mesh);
+    scene.add(...this.grabRings);
     // motion, sound and the companion
     this.graph.root.add(this.flows.points);
     this.graph.root.add(this.hiddenLinks.group);
@@ -2930,6 +2935,7 @@ export class NetNoteApp {
     this.updateFists(eye);
     this.updatePinches();
     this.updateGrab();
+    this.grabLook();
     this.updatePull(eye);
     this.updateClap();
     this.updateFlicks();
@@ -3135,7 +3141,17 @@ export class NetNoteApp {
     const now = performance.now();
     for (const h of ['left', 'right'] as const) {
       const f = this.flickers[h].feed(now, this.joints(h, [...FLICK_JOINTS]));
-      if (f) this.flickAway(f.at, f.dir);
+      if (!f) continue;
+      // a hand holding a stack, or just letting one go, is opening out of a fist: its fingers shooting
+      // out is not a flick (that would close the top card as you put the stack down or throw it)
+      if (this.grab?.hand === h || now < this.gestureGate[h].noFlickUntil) {
+        this.flickers[h].reset();
+        continue;
+      }
+      // and the fist that held the finger back for this flick never takes hold of a stack
+      this.gestureGate[h].noGrabUntil = now + 500;
+      this.gestureGate[h].tried = true;
+      this.flickAway(f.at, f.dir);
     }
   }
 
@@ -3150,17 +3166,34 @@ export class NetNoteApp {
     const now = performance.now();
     for (const h of ['left', 'right'] as const) {
       const f = this.fists[h];
-      const was = this.fistWas[h];
+      const gate = this.gestureGate[h];
       this.fistWas[h] = f.on;
-      if (!f.on || was || this.grab || this.pull || this.fists[h === 'left' ? 'right' : 'left'].on) continue;
-      const p = this.panelAtHand(f.at);
+      if (!f.on) {
+        gate.tried = false;
+        continue;
+      }
+      // a fist held still a moment (not the thumb holding a finger back for a flick, which lets go at once)
+      if (gate.tried || now - f.since < GRAB_HOLD_MS || now < gate.noGrabUntil || this.grab || this.pull) continue;
+      if (this.fists[h === 'left' ? 'right' : 'left'].on) continue;
+      gate.tried = true;
+      const p = this.panelOnRay(h);
       if (!p) continue;
       const deck = this.decks.of(p);
       const panels = deck ? [...deck.cards] : [p];
       const base = deck ? deck.base : { p: p.mesh.position.clone(), q: p.mesh.quaternion.clone() };
       for (const c of panels) this.cardTween.delete(c);
-      this.grab = { hand: h, panels, deck: deck ?? null, offset: base.p.clone().sub(f.at), trail: [{ t: now, p: f.at.clone() }] };
+      this.grab = {
+        hand: h,
+        panels,
+        deck: deck ?? null,
+        offset: base.p.clone().sub(f.at),
+        trail: [{ t: now, p: f.at.clone() }],
+        t0: now,
+        q: base.q.clone(),
+        hit: this.rayHit.clone().sub(f.at),
+      };
       this.sound.play('grab', f.at, this.world.session);
+      this.setGrabHover([]);
     }
     const g = this.grab;
     if (!g) return;
@@ -3178,13 +3211,17 @@ export class NetNoteApp {
       else {
         const c = alive[0]!;
         c.mesh.position.lerp(to, 0.6);
-        c.mesh.scale.setScalar(c.mesh.scale.x + (0.94 - c.mesh.scale.x) * 0.3); // held: a little pressed
         this.moved.add(c);
       }
       return;
     }
-    // let go: thrown, or put down
+    // let go: thrown, or put down (the edges go back to their own colour); the hand opening is no flick
     this.grab = null;
+    this.gestureGate[g.hand].noFlickUntil = now + 700;
+    for (const c of alive) {
+      c.glass?.setArrival(0, 1);
+      c.invalidate();
+    }
     // how fast the hand was going as it let go: the quickest stretch of the last third of a second
     // (frames may come unevenly; a stretch shorter than 60 ms says little)
     const last = g.trail[g.trail.length - 1]!;
@@ -3198,12 +3235,17 @@ export class NetNoteApp {
     const eye = this.headPose().pos;
     const towardsYou = vel.clone().normalize().dot(eye.clone().sub(last.p).normalize()) > 0.6;
     this.lastLetGo = { speed: vel.length(), towardsYou, n: g.trail.length, trail: g.trail.map((q) => [Math.round(now - q.t), +q.p.x.toFixed(2)]) };
-    if (vel.length() > THROW_SPEED && !towardsYou) this.crush(alive, last.p, vel);
+    // (a stack far off along the ray is crushed where it is, not at the hand)
+    const where = g.deck ? g.deck.base.p.clone() : alive[0]!.mesh.position.clone();
+    if (vel.length() > THROW_SPEED && !towardsYou) this.crush(alive, where, vel);
     else if (!g.deck) {
       const c = alive[0]!;
       c.mesh.scale.setScalar(1);
       this.placeCard(c);
-    } else for (const c of alive) this.keep(c);
+    } else {
+      for (const c of alive) this.keep(c);
+      this.sound.play('release', last.p, null);
+    }
   }
 
   private grab: {
@@ -3212,28 +3254,138 @@ export class NetNoteApp {
     deck: { base: CardPose; cards: Panel[] } | null;
     offset: Vector3;
     trail: { t: number; p: Vector3 }[];
+    t0: number;
+    q: Quaternion;
+    /** where the ray met the stack, from the fist (the light shows there; it moves with the hand) */
+    hit: Vector3;
   } | null = null;
+  /** the panels an open hand is close enough to grab (their edge lights up gold) */
+  grabHover: Panel[] = [];
+  /** light at the hand while it holds a stack: a ring that rushes out when it closes, and a glow */
+  readonly grabRings = [0, 1].map(() => {
+    const m = new Mesh(
+      new RingGeometry(0.72, 1, 64),
+      new MeshBasicMaterial({ color: COLORS.gold, transparent: true, opacity: 0, depthWrite: false, blending: AdditiveBlending, side: DoubleSide }),
+    );
+    m.renderOrder = 30;
+    m.raycast = () => {};
+    m.visible = false;
+    return m;
+  });
+
+  private setGrabHover(panels: Panel[]): void {
+    for (const c of this.grabHover)
+      if (!panels.includes(c)) {
+        c.glass?.setArrival(0, 1);
+        c.invalidate(); // its own rim colour back
+      }
+    this.grabHover = panels;
+  }
+
+  /** How a stack in the hand looks: squeezed at the grab then held a little smaller, edges lit gold. */
+  private grabLook(): void {
+    const g = this.grab;
+    const [ripple, glow] = this.grabRings;
+    // a hand closing on the stack its ray points at: its edges light up (held a moment, it takes it)
+    if (!g) {
+      ripple!.visible = glow!.visible = false;
+      let near: Panel[] = [];
+      for (const h of ['left', 'right'] as const) {
+        const f = this.fists[h];
+        if (!f.on || near.length || !this.immersive || this.gestureGate[h].noGrabUntil > performance.now()) continue;
+        const p = this.panelOnRay(h);
+        if (p) near = [...(this.decks.of(p)?.cards ?? [p])];
+      }
+      this.setGrabHover(near);
+      for (const c of near) {
+        c.glass?.setArrival(0.45, 1);
+        c.setRim(COLORS.gold);
+      }
+      return;
+    }
+    const age = (performance.now() - g.t0) / 1000;
+    const reduced = reduceMotion();
+    // squeezed (the hand closing on it) then springing back to held, a little smaller
+    const squeeze = reduced ? 0.95 : age < 0.09 ? 1 - 0.12 * (age / 0.09) : 0.88 + 0.07 * easeOutBack(Math.min(1, (age - 0.09) / 0.28));
+    this.grabSqueeze = squeeze;
+    const inDeck = g.deck && this.decks.decks.includes(g.deck) ? g.deck : null;
+    for (const c of g.panels) {
+      if (!c.mesh.visible || this.crushed.has(c)) continue;
+      const base = inDeck ? stackSlot(inDeck.base, inDeck.cards.indexOf(c), c.heightM).scale : 1;
+      c.mesh.scale.setScalar(base * squeeze);
+      c.glass?.setArrival(Math.min(1, 0.6 + age * 2), 1);
+      c.setRim(COLORS.gold);
+    }
+    const at = this.fists[g.hand].at;
+    const q = inDeck ? inDeck.base.q : (g.panels[0]?.mesh.quaternion ?? g.q);
+    const on = at.clone().add(g.hit);
+    // a ring rushing out across the panel from the fist
+    const k = Math.min(1, age / 0.4);
+    const r = ripple as Mesh<RingGeometry, MeshBasicMaterial>;
+    r.visible = !reduced && k < 1;
+    r.position.copy(on);
+    r.quaternion.copy(q);
+    r.scale.setScalar(0.05 + 0.45 * (1 - (1 - k) ** 3));
+    r.material.opacity = 0.9 * (1 - k);
+    // and a soft glow round the fist for as long as it holds
+    const gl = glow as Mesh<RingGeometry, MeshBasicMaterial>;
+    gl.visible = true;
+    gl.position.copy(on);
+    gl.quaternion.copy(q);
+    gl.scale.setScalar(0.07 + 0.008 * Math.sin(age * 9));
+    gl.material.opacity = Math.min(0.75, age * 4) * (0.75 + 0.25 * Math.sin(age * 9));
+  }
+
+  /** how squeezed the stack in the hand is drawn (tests) */
+  grabSqueeze = 1;
   private fistWas = { left: false, right: false };
+  /** keeps the grab and the flick apart, per hand */
+  private gestureGate = { left: { tried: false, noGrabUntil: 0, noFlickUntil: 0 }, right: { tried: false, noGrabUntil: 0, noFlickUntil: 0 } };
   /** how the last held stack was let go (tests) */
   lastLetGo: { speed: number; towardsYou: boolean; n: number; trail: number[][] } | null = null;
 
-  /** The panel in the air a fist at `at` closes on: within its outline, a hand's breadth off its face. */
-  private panelAtHand(at: Vector3): Panel | null {
+  /** Where hand `h` points: its ray (origin and direction), or null when it is not tracked. */
+  private rayOf(h: 'left' | 'right'): { from: Vector3; dir: Vector3 } | null {
+    if (this.rayOverride?.[h]) return this.rayOverride[h]!;
+    const space = (this.world.player as unknown as { raySpaces?: Record<'left' | 'right', Object3D> }).raySpaces?.[h];
+    if (!space) return null;
+    space.updateMatrixWorld();
+    const from = new Vector3().setFromMatrixPosition(space.matrixWorld);
+    const dir = new Vector3(0, 0, -1).applyQuaternion(space.getWorldQuaternion(new Quaternion())).normalize();
+    return { from, dir };
+  }
+
+  /** tests: a ray standing in for a hand's */
+  rayOverride: Partial<Record<'left' | 'right', { from: Vector3; dir: Vector3 }>> | null = null;
+
+  /** The panel in the air hand `h`'s ray points at (the nearest it meets), if any. */
+  private panelOnRay(h: 'left' | 'right'): Panel | null {
+    const r = this.rayOf(h);
+    if (!r) return null;
     let best: Panel | null = null;
-    let bestZ = Infinity;
+    let bestT = Infinity;
     for (const c of this.airPanels()) {
       if (this.crushed.has(c)) continue;
-      const pose = { p: c.mesh.getWorldPosition(new Vector3()), q: c.mesh.getWorldQuaternion(new Quaternion()) };
-      const l = toLocal(pose, at);
+      const q = c.mesh.getWorldQuaternion(new Quaternion());
+      const p = c.mesh.getWorldPosition(new Vector3());
+      const n = new Vector3(0, 0, 1).applyQuaternion(q);
+      const den = n.dot(r.dir);
+      if (Math.abs(den) < 1e-4) continue;
+      const t = n.dot(p.clone().sub(r.from)) / den;
+      if (t <= 0 || t > 6 || t >= bestT) continue;
+      const l = toLocal({ p, q }, r.from.clone().addScaledVector(r.dir, t));
       const s = c.mesh.scale.x;
-      if (Math.abs(l.x) > (c.widthM * s) / 2 + 0.06 || Math.abs(l.y) > (c.heightM * s) / 2 + 0.06 || Math.abs(l.z) > 0.16) continue;
-      if (Math.abs(l.z) < bestZ) {
-        bestZ = Math.abs(l.z);
-        best = c;
-      }
+      // a little margin round the edge (and the title strips of the ones behind count)
+      if (Math.abs(l.x) > (c.widthM * s) / 2 + 0.03 || Math.abs(l.y) > (c.heightM * s) / 2 + 0.03) continue;
+      best = c;
+      bestT = t;
     }
+    if (best) this.rayHit.copy(r.from).addScaledVector(r.dir, bestT);
     return best;
   }
+
+  /** where the last ray found by panelOnRay met its panel */
+  private readonly rayHit = new Vector3();
 
   /** panels being crushed into light (they are gone once it bursts) */
   private readonly crushed = new Set<Panel>();
@@ -3285,9 +3437,24 @@ export class NetNoteApp {
     }
   }
 
+  /** Paths whose crushed panels streamed back to their stars (tests). */
+  crushHomed: string[] = [];
+
   private finishCrush(c: Panel, vel: Vector3, at: Vector3): void {
-    if (!reduceMotion() && c.mesh.visible) this.shatter.burst(c.mesh, c.widthM, c.heightM, c.canvas, vel.clone().normalize(), at);
-    // gone at once (a closing card does not also stream back into its star)
+    // each panel's light streams back into its own star from the ball (a file with no star just bursts)
+    const path = c instanceof NoteCard ? c.path : c.model?.path;
+    const star = path ? this.graph.worldPos(path) : null;
+    if (!reduceMotion() && c.mesh.visible) {
+      if (star) {
+        // the cloud starts a little larger than the ball (leave() samples in the mesh's own, squashed frame)
+        const { x: sx, y: sy } = c.mesh.scale;
+        const w = (c.widthM * Math.max(sx, 0.3)) / Math.max(sx, 1e-3);
+        const h = (c.heightM * Math.max(sy, 0.3)) / Math.max(sy, 1e-3);
+        this.materializer.leave(c.mesh, w, h, star, this.graph.colorOf(path!));
+        this.crushHomed.push(path!);
+      } else this.shatter.burst(c.mesh, c.widthM, c.heightM, c.canvas, vel.clone().normalize(), at);
+    }
+    // gone at once (closeCard must not send a second stream)
     c.mesh.visible = false;
     this.crushed.delete(c);
     if (c instanceof NoteCard) {
@@ -3489,6 +3656,8 @@ export class NetNoteApp {
 
   private touchOn = { left: true, right: true };
   private rayMats = new Map<string, ShaderMaterial>();
+  /** rays switched off while that hand holds a stack */
+  readonly rayHidden = { left: false, right: false };
 
   /**
    * A pointing ray you can actually see, especially with hands: the system default is a 2 mm white
@@ -3503,8 +3672,21 @@ export class NetNoteApp {
     if (!mp || !this.immersive) return;
     const hands = this.handsActive();
     for (const h of ['left', 'right'] as const) {
+      // a hand closed into a fist (holding a stack, or both fists turning and zooming the web) has no
+      // ray and clicks nothing until it opens again
+      const holding = this.grab?.hand === h || !!this.pull || this.fists[h].on;
+      const m = mp[h] as unknown as { toggleSubPointer?(k: string, on: boolean): boolean } | undefined;
       const v = mp[h]?.ray?.visual;
+      if (holding !== this.rayHidden[h]) {
+        this.rayHidden[h] = holding;
+        m?.toggleSubPointer?.('ray', !holding);
+        if (v?.ray && !holding) v.ray.visible = true;
+      }
       if (!v?.ray) continue;
+      if (holding) {
+        v.ray.visible = false;
+        continue;
+      }
       const theirs = v.ray.material;
       let mine = this.rayMats.get(h);
       if (!mine) {
