@@ -166,7 +166,8 @@ export const TOSS_SPEED = 1.3;
 /** a hand opening this fast (m/s) while holding a stack throws it away */
 export const THROW_SPEED = 1.0;
 /** a thrown stack is crushed into a ball of light in this long (ms), then it bursts */
-const CRUSH_MS = 300;
+/** ms between one thrown panel breaking up and the next behind it */
+const CRUSH_STEP_MS = 70;
 /** a fist must be held this long on a stack before it takes hold (a flick's wind-up is shorter) */
 const GRAB_HOLD_MS = 200;
 
@@ -3387,14 +3388,13 @@ export class NetNoteApp {
   /** where the last ray found by panelOnRay met its panel */
   private readonly rayHit = new Vector3();
 
-  /** panels being crushed into light (they are gone once it bursts) */
+  /** thrown panels about to break into light */
   private readonly crushed = new Set<Panel>();
-  private crushes: { panels: { c: Panel; from: Vector3; scale: number }[]; at: Vector3; vel: Vector3; t0: number }[] = [];
+  private crushes: { panels: { c: Panel; at: number }[]; vel: Vector3; t0: number }[] = [];
 
   /**
-   * Throw away `panels`: they draw together and shrink to half where the hand let go, carried
-   * a little along the throw, then each dissolves into points that stream back to its star. Returns
-   * what closed (tests).
+   * Throw away `panels`: each one breaks into its own points of light, which fly off along the throw
+   * and fade, the front panel first and the ones behind a beat later. Returns what closed (tests).
    */
   crush(panels: Panel[], at: Vector3, vel: Vector3): string[] {
     const names = panels.map((c) => (c instanceof NoteCard ? (c.path ?? 'card') : (c.model?.path ?? 'file')));
@@ -3405,53 +3405,31 @@ export class NetNoteApp {
     }
     this.sound.play('whoosh', at, this.world.session);
     if (reduceMotion()) {
-      for (const c of panels) this.finishCrush(c, vel, at);
+      for (const c of panels) this.finishCrush(c, vel);
       return names;
     }
-    this.crushes.push({
-      panels: panels.map((c) => ({ c, from: c.mesh.position.clone(), scale: c.mesh.scale.x })),
-      at: at.clone(),
-      vel: vel.clone(),
-      t0: performance.now(),
-    });
+    // the stack is listed back to front; the one nearest you goes first
+    const n = panels.length;
+    this.crushes.push({ panels: panels.map((c, i) => ({ c, at: (n - 1 - i) * CRUSH_STEP_MS })), vel: vel.clone(), t0: performance.now() });
     return names;
   }
 
   private updateCrushes(): void {
     const now = performance.now();
     for (const cr of [...this.crushes]) {
-      const t = Math.min(1, (now - cr.t0) / CRUSH_MS);
-      const k = t * t * (3 - 2 * t);
-      // the ball drifts on along the throw a little while it forms
-      const ball = cr.at.clone().addScaledVector(cr.vel, 0.08 * t);
-      cr.panels.forEach(({ c, from, scale }, i) => {
-        c.mesh.position.copy(from).lerp(ball, k);
-        // pressed smaller, the ones behind a touch later
-        const kk = Math.min(1, k * (1 + i * 0.08));
-        c.mesh.scale.set(scale * (1 - 0.5 * kk), scale * (1 - 0.5 * kk), 1);
-        c.mesh.material.opacity = 1;
-      });
-      if (t < 1) continue;
-      this.crushes.splice(this.crushes.indexOf(cr), 1);
-      for (const { c } of cr.panels) this.finishCrush(c, cr.vel, ball);
+      for (const e of [...cr.panels])
+        if (now - cr.t0 >= e.at) {
+          cr.panels.splice(cr.panels.indexOf(e), 1);
+          this.finishCrush(e.c, cr.vel);
+        }
+      if (!cr.panels.length) this.crushes.splice(this.crushes.indexOf(cr), 1);
     }
   }
 
-  /** Paths whose crushed panels streamed back to their stars (tests). */
-  crushHomed: string[] = [];
-
-  private finishCrush(c: Panel, vel: Vector3, at: Vector3): void {
-    // each panel's light streams back into its own star from the ball (a file with no star just bursts)
-    const path = c instanceof NoteCard ? c.path : c.model?.path;
-    const star = path ? this.graph.worldPos(path) : null;
-    if (!reduceMotion() && c.mesh.visible) {
-      if (star) {
-        // the same card-shaped cloud a closing card streams home as (sampled over the pressed card)
-        this.materializer.leave(c.mesh, c.widthM, c.heightM, star, this.graph.colorOf(path!));
-        this.crushHomed.push(path!);
-      } else this.shatter.burst(c.mesh, c.widthM, c.heightM, c.canvas, vel.clone().normalize(), at);
-    }
-    // gone at once (closeCard must not send a second stream)
+  private finishCrush(c: Panel, vel: Vector3): void {
+    if (!reduceMotion() && c.mesh.visible)
+      this.shatter.burst(c.mesh, c.widthM * c.mesh.scale.x, c.heightM * c.mesh.scale.y, c.canvas, vel.clone().normalize(), null);
+    // gone at once (closeCard must not also stream it back into its star)
     c.mesh.visible = false;
     this.crushed.delete(c);
     if (c instanceof NoteCard) {

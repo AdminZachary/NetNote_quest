@@ -1327,17 +1327,15 @@ async function cardsInAir(browser) {
     app.grab.trail = [0.2, 0.15, 0.1].map((s) => ({ t: now - s * 1000, p: at.clone().add(new V(-2 * s, 0, 0)) })).concat([{ t: now, p: at.clone() }]);
     app.fistOverride = { left: false, right: false };
     await wait(40);
-    const crushing = app.crushed.size;
-    app.crushHomed = [];
-    await wait(170);
-    const mid = panels.map((c) => +c.mesh.scale.x.toFixed(2));
-    await wait(700);
+    const crushing = app.crushed.size + panels.filter((c) => !c.mesh.visible).length;
+    await wait(300);
+    const burst = app.shatter.busy;
+    await wait(600);
     const left = names.filter((p) => app.cards.some((c) => c.path === p));
-    const homed = [...app.crushHomed];
     app.fistOverride = null;
     await wait(200);
     const gate = app.gestureGate.right.noFlickUntil > now && !app.rayHidden.right;
-    return { gate, names, hover, early, held, look, carried, crushing, mid, left, homed, shatter: app.shatter.busy, letGo: app.lastLetGo };
+    return { gate, names, hover, early, held, look, carried, crushing, burst, left, letGo: app.lastLetGo };
   });
   check(
     'a fist with its ray on a stack (from afar) lights its edges and loses its ray; held a moment it takes the stack, visibly (squeezed, light where it was taken), and the stack comes along',
@@ -1354,12 +1352,8 @@ async function cardsInAir(browser) {
     JSON.stringify(thrown),
   );
   check(
-    "thrown away, the stack is pressed together and dissolves into points that stream back each to its own note's star, and every panel in it closes (the hand opening is not taken for a flick; the ray comes back)",
-    thrown.gate &&
-      thrown.crushing === thrown.names.length &&
-      thrown.mid.every((x) => x < 0.85) &&
-      thrown.left.length === 0 &&
-      [...thrown.homed].sort().join() === [...thrown.names].sort().join(),
+    'thrown away, every panel in the stack breaks into points of light flung along the throw, and all of them close (the hand opening is not taken for a flick; the ray comes back)',
+    thrown.gate && thrown.crushing === thrown.names.length && thrown.burst && thrown.left.length === 0,
     JSON.stringify(thrown),
   );
   // piles on the wall: let a card go right on top of one hanging there, then another
