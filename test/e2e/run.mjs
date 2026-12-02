@@ -304,7 +304,7 @@ async function immersive(browser) {
   check('pinching a star opens its card (hands)', (await state(page)).cards[0] === 'Memory.md');
   await page.waitForTimeout(300);
   const guide = await page.evaluate(() => ({ step: window.netnote.app.hint.step, text: window.netnote.app.hint.text }));
-  check('the headset guide moves on to the next feature (the map in your hand)', guide.step === '3/8' && /palm/i.test(guide.text), JSON.stringify(guide));
+  check('the headset guide moves on to the next feature (two fists turn the web)', guide.step === '3/7' && /fist/i.test(guide.text), JSON.stringify(guide));
   await page.waitForFunction(() => !window.netnote.app.turn, null, { timeout: 5000 }); // the graph has turned it to you
 
   // the card arrives out of its star: it grows from the star, its glass fills in, then it settles
@@ -907,6 +907,47 @@ async function cardsInAir(browser) {
     read.shown && read.right > 15 && read.right < 30 && read.below > 4 && read.below < 14 && read.dist > 0.9 && read.dist < 1.3,
     JSON.stringify(read),
   );
+  // a card opened by pinching a star that comes out touching a card already there is drawn to it
+  const drawn = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const V = app.home.position.constructor;
+    app.select('Sleep.md');
+    await wait(500);
+    const a = app.cards.find((c) => c.path === 'Sleep.md');
+    a.mesh.position.add(new V(0.12, 0.08, 0)); // kept a little off where the reading card comes out
+    app.moved.add(a);
+    app.placeCard(a);
+    await wait(300);
+    app.select('Memory.md');
+    await wait(1800);
+    const b = app.cards.find((c) => c.path === 'Memory.md');
+    const l = b.mesh.position.clone().sub(a.mesh.position).applyQuaternion(a.mesh.quaternion.clone().invert());
+    const out = {
+      to: app.activeSnap?.other === a,
+      kind: app.activeSnap?.kind,
+      x: +l.x.toFixed(3),
+      y: +l.y.toFixed(3),
+      z: +l.z.toFixed(3),
+      want: +((a.widthM + b.widthM) / 2).toFixed(3),
+      turn: +b.mesh.quaternion.angleTo(a.mesh.quaternion).toFixed(3),
+      deck: !!app.decks.of(b),
+    };
+    app.closeCard(b);
+    app.closeCard(a);
+    await wait(300);
+    return out;
+  });
+  check(
+    'a note opened next to a card already out comes out drawn edge to edge to it (not overlapping, never into its deck)',
+    drawn.to &&
+      /left|right|above|below/.test(drawn.kind) &&
+      Math.abs(Math.abs(drawn.x) - drawn.want - 0.014) < 0.03 &&
+      Math.abs(drawn.z) < 0.02 &&
+      drawn.turn < 0.05 &&
+      !drawn.deck,
+    JSON.stringify(drawn),
+  );
   const r = await page.evaluate(async () => {
     const { app } = window.netnote;
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
@@ -1350,6 +1391,27 @@ async function media(browser) {
     focus.afterClose === null && focus.afterUnfocus === null,
     JSON.stringify(focus),
   );
+  // while a PDF loads, its panel plays an animation (repainted frame after frame), not a still word
+  const anim = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const v = app.viewer;
+    v.set({ path: 'slow.pdf', name: 'slow.pdf', kind: 'pdf', page: 1, pages: 0, image: null });
+    v.mesh.visible = true;
+    const snap = () => v.canvas.getContext('2d').getImageData(0, 150, v.canvas.width, 900).data;
+    const diff = (a, b) => {
+      let n = 0;
+      for (let i = 0; i < a.length; i += 16) if (Math.abs(a[i] - b[i]) > 8) n++;
+      return n;
+    };
+    await new Promise((res) => setTimeout(res, 300));
+    const a = snap();
+    await new Promise((res) => setTimeout(res, 350));
+    const b = snap();
+    const loading = v.loading;
+    v.mesh.visible = false;
+    return { loading, changed: diff(a, b) };
+  });
+  check('a loading PDF animates on its panel', anim.loading && anim.changed > 50, JSON.stringify(anim));
   check('no page errors (pictures and PDFs)', errors.length === 0, errors[0]);
   await ctx.close();
 }
@@ -1395,62 +1457,6 @@ async function insights(browser) {
   await page.waitForTimeout(600);
   const still = await page.evaluate((k) => window.netnote.app.insightsPanel.rows.some((r) => r.key === k), linkedKey);
   check('a connected suggestion leaves the list', !still);
-  // the map in your hand: pick a note and the big graph turns it round to face you
-  await page.evaluate(() => window.netnote.app.onDock('map'));
-  await page.waitForTimeout(600);
-  const facing = (id) =>
-    page.evaluate((id) => {
-      const { app } = window.netnote;
-      app.graph.root.updateMatrixWorld();
-      const c = app.graph.centre().applyMatrix4(app.graph.root.matrixWorld);
-      const p = app.graph.worldPos(id);
-      const e = app.world.camera.getWorldPosition(p.clone());
-      const a = Math.atan2(p.x - c.x, p.z - c.z) - Math.atan2(e.x - c.x, e.z - c.z);
-      return Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) * (180 / Math.PI);
-    }, id);
-  // pick the note that is furthest round the back right now
-  const far = await page.evaluate(() => {
-    const { app } = window.netnote;
-    app.graph.root.updateMatrixWorld();
-    const c = app.graph.centre().applyMatrix4(app.graph.root.matrixWorld);
-    const e = app.world.camera.getWorldPosition(c.clone());
-    let best = null;
-    let bestA = 0;
-    for (const n of app.graph.nodes) {
-      if (!app.library.vault.notes.has(n.id)) continue;
-      const p = app.graph.worldPos(n.id);
-      const a = Math.abs(
-        Math.atan2(
-          Math.sin(Math.atan2(p.x - c.x, p.z - c.z) - Math.atan2(e.x - c.x, e.z - c.z)),
-          Math.cos(Math.atan2(p.x - c.x, p.z - c.z) - Math.atan2(e.x - c.x, e.z - c.z)),
-        ),
-      );
-      if (Math.hypot(p.x - c.x, p.z - c.z) > 0.2 && a > bestA) {
-        bestA = a;
-        best = n.id;
-      }
-    }
-    return best;
-  });
-  const yaw0 = await facing(far);
-  const visible = await page.evaluate((id) => {
-    const { app } = window.netnote;
-    app.minimap.onPick(id);
-    return app.state.minimap;
-  }, far);
-  await page.waitForTimeout(2600);
-  const yaw1 = await facing(far);
-  check('the map in your hand shows', visible);
-  check('picking a note on the map turns the graph so it faces you', yaw1 < 15 && yaw0 > 60, `${yaw0.toFixed(0)}° → ${yaw1.toFixed(0)}°`);
-  const follows = await page.evaluate(async () => {
-    const { app } = window.netnote;
-    const Q = app.graph.root.quaternion.constructor;
-    const V = app.graph.root.position.constructor;
-    app.graph.root.quaternion.multiply(new Q().setFromAxisAngle(new V(1, 0, 0), 0.5));
-    await new Promise((r) => setTimeout(r, 200));
-    return { map: app.minimap.group.quaternion.angleTo(app.graph.root.quaternion), noRing: !app.minimap.group.getObjectByName('minimap-bezel') };
-  });
-  check('the map always shows the big graph the way it is turned', follows.map < 0.01 && follows.noRing, JSON.stringify(follows));
   check('no page errors (insights)', errors.length === 0, errors[0]);
   await ctx.close();
 }
@@ -1642,7 +1648,7 @@ async function mixedReality(browser) {
   await ctx.close();
 }
 
-/** Hands only: press the menu with a fingertip, turn the left palm up for the map, zoom with its rail. */
+/** Hands only: press the menu with a fingertip, the menu gesture, claps, fists. */
 async function handsDirect(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
   const page = await ctx.newPage();
@@ -1972,112 +1978,22 @@ async function handsDirect(browser) {
     right.position.set(0.16, 1.2, -0.35);
     right.quaternion.set(0, 0, 0, 1);
   });
-  await palm(false);
-  await page.waitForTimeout(800);
-  const before = await page.evaluate(() => window.netnote.app.minimap.visible);
   await palm(true);
   await page.waitForTimeout(1000);
-  const shown = await page.evaluate(() => {
+  const noMap = await page.evaluate(() => {
     const { app } = window.netnote;
-    const m = app.minimap.group.position;
-    const h = window.IWER_DEVICE.hands.left.position;
-    const r = window.IWER_DEVICE.hands.right.position;
-    return { visible: app.minimap.visible, x: m.x, lx: h.x, rx: r.x, ahead: Math.abs(m.z - (h.z + r.z) / 2) };
+    return { minimap: 'minimap' in app, inScene: !!app.world.scene.getObjectByName('minimap'), dock: app.dock.actions.includes('map') };
   });
   check(
-    'turning the left palm up brings the map up between the hands',
-    !before && shown.visible && shown.x > Math.min(shown.lx, shown.rx) && shown.x < Math.max(shown.lx, shown.rx) && shown.ahead < 0.2,
-    JSON.stringify(shown),
-  );
-  // once up, it stays where it appeared (it does not chase the hand)
-  const still = await page.evaluate(async () => {
-    const { app } = window.netnote;
-    const a = app.minimap.group.position.clone();
-    const left = window.IWER_DEVICE.hands.left;
-    left.position.set(left.position.x - 0.06, left.position.y, left.position.z);
-    await new Promise((res) => setTimeout(res, 400));
-    left.position.set(left.position.x + 0.06, left.position.y, left.position.z);
-    return app.minimap.group.position.distanceTo(a);
-  });
-  check('the map stays fixed where it appeared', still < 0.01, `${still.toFixed(3)} m`);
-  // pinching the map in both hands and pulling apart / turning: nothing happens to the web any more
-  const hold = await page.evaluate(async () => {
-    const { app } = window.netnote;
-    const m = app.minimap.group.position.clone();
-    const V = m.constructor;
-    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-    const hands = window.IWER_DEVICE.hands;
-    // move a hand so its pinch point (between thumb and index tips) lands on a target
-    const put = async (h, target) => {
-      for (let i = 0; i < 4; i++) {
-        await wait(90);
-        const off = target.clone().sub(app.pinches[h].at);
-        const p = hands[h].position;
-        hands[h].position.set(p.x + off.x, p.y + off.y, p.z + off.z);
-      }
-    };
-    const s0 = app.graph.root.scale.x;
-    const q0 = app.graph.root.quaternion.clone();
-    // where the pinch point sits relative to each hand once the fingers are closed
-    hands.left.updatePinchValue(1);
-    hands.right.updatePinchValue(1);
-    await wait(300);
-    const offs = {};
-    for (const h of ['left', 'right']) {
-      const p = hands[h].position;
-      offs[h] = app.pinches[h].at.clone().sub(new V(p.x, p.y, p.z));
-    }
-    hands.left.updatePinchValue(0);
-    hands.right.updatePinchValue(0);
-    await wait(200);
-    // bring the open hands to the ball's left and right edges, then close both pinches there
-    for (const [h, dx] of [
-      ['left', -0.05],
-      ['right', 0.05],
-    ]) {
-      const at = m
-        .clone()
-        .add(new V(dx, 0, 0))
-        .sub(offs[h]);
-      hands[h].position.set(at.x, at.y, at.z);
-    }
-    await wait(200);
-    hands.left.updatePinchValue(1);
-    hands.right.updatePinchValue(1);
-    await wait(400);
-    const held = app.minimap.held;
-    // pull apart to twice the distance, and raise the right hand (a turn)
-    for (let i = 1; i <= 5; i++) {
-      await put('right', m.clone().add(new V(0.05 + i * 0.012, i * 0.012, 0)));
-      await put('left', m.clone().add(new V(-0.05 - i * 0.008, 0, 0)));
-    }
-    const s1 = app.graph.root.scale.x;
-    const turned = app.graph.root.quaternion.angleTo(q0);
-    // still pinching: turning the palm away does not put the map away
-    hands.left.quaternion.set(0, 0, 0, 1);
-    await wait(700);
-    const keptWhileHeld = app.minimap.visible && app.minimap.held;
-    hands.left.updatePinchValue(0);
-    hands.right.updatePinchValue(0);
-    // it fades out within a second or so (frames are slow in the emulator: poll)
-    for (let i = 0; i < 20 && app.minimap.visible; i++) await wait(150);
-    return { held, s0, s1, turned, keptWhileHeld, after: app.minimap.held, goneAfter: !app.minimap.visible };
-  });
-  check(
-    'pinching the map with both hands no longer turns or zooms the web (two fists do that now)',
-    !hold.held && Math.abs(hold.s1 / hold.s0 - 1) < 0.05 && hold.turned < 0.03,
-    `zoom ×${(hold.s1 / hold.s0).toFixed(2)}, turned ${((hold.turned * 180) / Math.PI).toFixed(0)}°`,
+    'there is no map in your hand any more (palm up shows nothing, no menu button for it)',
+    !noMap.minimap && !noMap.inScene && !noMap.dock,
+    JSON.stringify(noMap),
   );
   check("the guide's move step is done once you turn or zoom with two fists", await page.evaluate(() => window.netnote.app.tour.move === true));
-  check('letting go with the palm turned away puts the map away', hold.goneAfter, JSON.stringify(hold));
-  await palm(true);
-  await page.waitForTimeout(1000);
-  check('palm up again brings it back', await page.evaluate(() => window.netnote.app.minimap.visible));
   await palm(false);
-  await page.waitForTimeout(2200);
-  check('turning the palm back puts the map away', !(await page.evaluate(() => window.netnote.app.minimap.visible)));
+  await page.waitForTimeout(300);
 
-  // pinching empty space moves the room only while the hand map is up
+  // pinching empty space never shoves the room (one hand does not move it)
   const shove = () =>
     page.evaluate(async () => {
       const { app } = window.netnote;
@@ -2100,13 +2016,8 @@ async function handsDirect(browser) {
       await wait(400);
       return app.graph.root.position.distanceTo(before);
     });
-  const noMap = await shove();
-  check('without the hand map, pinching empty space does not move the room', noMap < 0.01, `${noMap.toFixed(3)} m`);
-  await page.evaluate(() => window.netnote.app.onDock('map'));
-  await page.waitForTimeout(800);
-  const withMap = await shove();
-  check('with the map up, pinching empty space and moving the hand moves the room', withMap > 0.08, `${withMap.toFixed(3)} m`);
-  await page.evaluate(() => window.netnote.app.onDock('map'));
+  const shoved = await shove();
+  check('pinching empty space never moves the room', shoved < 0.01, `${shoved.toFixed(3)} m`);
 
   // left palm towards you and a quick pinch: the menu bar goes away, and comes back the same way
   const menuPinch = async () => {

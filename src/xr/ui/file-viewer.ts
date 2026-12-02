@@ -6,7 +6,7 @@ import { t } from '../../app/i18n';
 import type { FileKind } from '../../core/vault/vault';
 import { COLORS } from '../theme';
 import { drawButton, fit, font, panelBackground, roundRect, type Ctx } from './draw';
-import type { Drawable } from './media';
+import { drawLoading, type Drawable } from './media';
 import { Surface } from './surface';
 
 export interface ViewerModel {
@@ -19,6 +19,8 @@ export interface ViewerModel {
   /** what to show, once loaded */
   image: Drawable | null;
   failed?: boolean;
+  /** a PDF page is being rendered (the one shown is the page before) */
+  turning?: boolean;
 }
 
 const W = 1000;
@@ -43,6 +45,12 @@ export class FileViewer extends Surface {
   set(m: ViewerModel): void {
     this.model = m;
     this.invalidate();
+  }
+
+  /** Still loading (the panel animates: paint it again soon)? */
+  get loading(): boolean {
+    const m = this.model;
+    return !!m && !m.failed && (!m.image || !!m.turning);
   }
 
   /** Where the picture (or page) is drawn, for tests. */
@@ -87,14 +95,31 @@ export class FileViewer extends Surface {
       ctx.strokeStyle = 'rgba(255,255,255,0.18)';
       ctx.lineWidth = 2;
       ctx.stroke();
+      if (m.turning && !m.failed) {
+        // the next page is on its way: the old one dims under the loading animation
+        ctx.save();
+        roundRect(ctx, f.x, f.y, f.w, f.h, 10);
+        ctx.fillStyle = 'rgba(4, 12, 18, 0.62)';
+        ctx.fill();
+        ctx.restore();
+        drawLoading(ctx, 'pdf', tr.mediaLoading, f.x, f.y, f.w, f.h);
+      }
       // pinching the page turns to the next one
       if (m.kind === 'pdf') this.hit({ id: 'next', ...f });
-    } else {
+    } else if (m.failed) {
       ctx.fillStyle = COLORS.textDim;
       ctx.font = font(32, 500);
       ctx.textAlign = 'center';
-      ctx.fillText(m.failed ? tr.mediaFailed : tr.mediaLoading, W / 2, (TOP + H - FOOT) / 2);
+      ctx.fillText(tr.mediaFailed, W / 2, (TOP + H - FOOT) / 2);
       ctx.textAlign = 'left';
+    } else {
+      const bh = H - TOP - (m.kind === 'pdf' ? FOOT : 40);
+      ctx.save();
+      roundRect(ctx, PAD, TOP, W - PAD * 2, bh, 10);
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      ctx.fill();
+      ctx.restore();
+      drawLoading(ctx, m.kind, tr.mediaLoading, PAD, TOP, W - PAD * 2, bh);
     }
 
     if (m.kind === 'pdf') {

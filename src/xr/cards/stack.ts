@@ -101,6 +101,18 @@ export function snapTo(p: Vector3, w: number, h: number, other: CardPose, ow: nu
   return null;
 }
 
+/**
+ * Where a card that has just been opened at `p` goes when it touches a card already out: edge to edge
+ * with it, as if dragged there. Never into a deck (a new card is never hidden behind one or hides
+ * it): right over a card, it goes beside it, on the side it leans to (the right when dead centre).
+ */
+export function openSnap(p: Vector3, w: number, h: number, other: CardPose, ow: number, oh: number): Snap | null {
+  const s = snapTo(p, w, h, other, ow, oh);
+  if (!s || s.kind !== 'stack') return s;
+  const sx = toLocal(other, p, new Vector3()).x < -0.001 ? -1 : 1;
+  return { kind: sx > 0 ? 'right' : 'left', pose: { p: fromLocal(other, sx * ((w + ow) / 2 + SNAP_GAP), 0, 0), q: other.q.clone() } };
+}
+
 /** The slot of the `i`-th card of a deck (0 = front) whose front card sits at `base`. */
 export function stackSlot(base: CardPose, i: number, h: number): { p: Vector3; q: Quaternion; scale: number; dim: number } {
   const k = Math.min(i, STACK_SHOWN);

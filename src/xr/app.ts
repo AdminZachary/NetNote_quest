@@ -92,6 +92,7 @@ import {
   SHARP_TOP,
   SNAP_SECONDS,
   snapTo,
+  openSnap,
   spreadSlot,
   stackSlot,
   type CardPose,
@@ -99,7 +100,6 @@ import {
 } from './cards/stack';
 import { HANDLE_SPOT, moveWall, WallHandle } from './wall/wall-handle';
 import { Territories } from './overview/territories';
-import { MiniMap, MINI_R } from './overview/minimap';
 import { InsightsPanel } from './ui/insights-panel';
 import { FIST_JOINTS, isFist } from './interaction/fist';
 import { CLAP_NEAR, CLAP_NEAR_PADS, ClapCounter } from './interaction/clap';
@@ -233,7 +233,6 @@ export class NetNoteApp {
   readonly wallGeo = new WallGeometry(ERGO.cardWidth, ERGO.cardWidth * 1.25);
   readonly wall = new WallView(this.wallGeo);
   readonly territories = new Territories(this.graph);
-  readonly minimap = new MiniMap();
   readonly insightsPanel = new InsightsPanel();
   readonly flows = new FlowField();
   readonly tethers = new Tethers();
@@ -243,7 +242,7 @@ export class NetNoteApp {
   readonly companion = new Companion();
   readonly brain: CompanionBrain;
   /** card motion: where each shelf card is gliding to, when it appeared, when its note changed */
-  private motion = new Map<NoteCard, { goal: Vector3; born: number; swap: number; face?: Vector3 }>();
+  private motion = new Map<NoteCard, { goal: Vector3; born: number; swap: number; face?: Vector3; faceQ?: Quaternion }>();
   /**
    * Where you were and which way you faced when you last opened a note in the headset: the reading
    * card comes out to the right of THAT view (not of where you stood at the start), a little below
@@ -372,7 +371,7 @@ export class NetNoteApp {
   private fronted: { card: NoteCard; at: number } | null = null;
   /** what the carried card would snap to if let go now (for the sound when it first catches) */
   private snapHint: NoteCard | null = null;
-  private tour = { clap: false, read: false, map: false, move: false, connect: false, wall: false, insights: false, menu: false };
+  private tour = { clap: false, read: false, move: false, connect: false, wall: false, insights: false, menu: false };
   private tourFinishedAt = 0;
   private immersive = false;
   /** mixed reality: real surfaces found by scene understanding */
@@ -454,7 +453,6 @@ export class NetNoteApp {
     for (const s of [this.composer, this.search, this.insightsPanel]) this.register(s.mesh, false);
     this.register(this.viewer.mesh, false);
     this.bindPanelDrag(this.viewer);
-    this.register(this.minimap.group, false);
     this.register(this.wallBar.mesh, false);
     this.wallBar.mesh.visible = false;
     this.wallBar.onAction = (id) => this.onWallBar(id);
@@ -463,9 +461,6 @@ export class NetNoteApp {
     this.bindWallHandle();
     this.insightsPanel.mesh.visible = false;
     this.insightsPanel.onAction = (id, data) => this.onInsights(id, data);
-    this.minimap.onPick = (id) => this.jumpTo(id);
-    scene.add(this.minimap.baseGroup);
-    this.minimap.onHover = (id) => this.graph.setHovered(id);
     scene.add(this.hint.mesh);
     // motion, sound and the companion
     this.graph.root.add(this.flows.points);
@@ -675,13 +670,6 @@ export class NetNoteApp {
     if (full) void this.library.setState('layout', Object.fromEntries(this.positions));
     this.graph.setData(g, insights, this.positions);
     this.territories.set(insights?.topics ?? [], insights?.bridges ?? []);
-    this.minimap.setData(
-      this.graph.nodes.map((n) => n.id),
-      this.graph.positions,
-      this.graph.centre(),
-      this.graph.radius(),
-      (id) => (this.graph.nodes[this.graph.index.get(id) ?? -1]?.ghost ? '#3a4152' : this.graph.colorOf(id)),
-    );
     this.renderInsights();
     if (full) {
       this.fitGraph();
@@ -825,6 +813,12 @@ export class NetNoteApp {
     this.updateDecks(dt, reduced);
     this.materializer.update();
     this.shatter.update();
+    // loading pictures and PDFs animate: repaint what shows them, ~30 times a second
+    if (performance.now() - this.loaderAt > 33) {
+      this.loaderAt = performance.now();
+      for (const c of this.cards) if (c.mediaLoading && c.mesh.visible) c.invalidate();
+      if (this.viewer.loading && this.viewer.mesh.visible) this.viewer.invalidate();
+    }
     for (const s of [
       this.dock,
       this.tools,
@@ -939,7 +933,7 @@ export class NetNoteApp {
     on('pointerleave', () => this.graph.setHovered(null));
     on('pointerdown', (e) => {
       const id = idOf(e);
-      if (!id || Surface.quiet(e) || this.atMap(e)) return;
+      if (!id || Surface.quiet(e)) return;
       e.stopPropagation();
       this.stopAutoTour();
       this.turn = null; // a star you grab stays where it is
@@ -1038,7 +1032,7 @@ export class NetNoteApp {
     let still = false;
     on('pointerdown', (e) => {
       still = true;
-      if (Surface.quiet(e) || this.atMap(e)) return;
+      if (Surface.quiet(e)) return;
       this.stopAutoTour();
       this.catcher.setPointerCapture(e.pointerId);
       if (isScreenPointer(e)) {
@@ -1046,15 +1040,7 @@ export class NetNoteApp {
         this.mouseLast = dirOf(e);
         return;
       }
-      // moving the room by pinching empty space works only while the hand map is up: the map shows
-      // where you are taking it, and a stray pinch can never shove the whole room by accident
-      if (!this.minimap.visible) return;
-      // the left hand making the menu gesture is not grabbing the room
-      const palm = this.leftPalm();
-      if (palm && this.wasPalmUp && palm.centre.distanceTo(new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z)) < 0.15) return;
-      // one hand moves the room; turning and zooming are done with two fists, not with the map up
-      if (this.manip.active) return;
-      this.manip.begin(e.pointerId, e.pointerPosition);
+      // a pinch on empty space only clears the focus (on release); the room is never moved by one hand
     });
     on('pointermove', (e) => {
       if (mouse && mouse.id === e.pointerId) {
@@ -1178,7 +1164,7 @@ export class NetNoteApp {
       draw: (ctx, target, x, y, w, h, hover) => {
         const m = info(target);
         const name = target.split('/').pop() ?? target;
-        drawMedia(ctx, m, name, x, y, w, h, hover, { loading: m ? tr.mediaLoading : tr.mediaMissing, failed: tr.mediaFailed, pdf: tr.mediaPdf });
+        return drawMedia(ctx, m, name, x, y, w, h, hover, { loading: m ? tr.mediaLoading : tr.mediaMissing, failed: tr.mediaFailed, pdf: tr.mediaPdf });
       },
       get version() {
         return media.version;
@@ -1241,13 +1227,18 @@ export class NetNoteApp {
       if (!doc) m.failed = true;
       this.viewer.invalidate();
     });
+    m.turning = true;
+    this.viewer.invalidate();
     void this.media.page(m.path, page).then((c) => {
       if (this.viewer.model !== m || m.page !== page) return;
       m.image = c;
       m.failed = !c;
+      m.turning = false;
       this.viewer.invalidate();
     });
   }
+
+  private loaderAt = 0;
 
   onViewer(id: string): void {
     const m = this.viewer.model;
@@ -1394,16 +1385,51 @@ export class NetNoteApp {
       if (this.moved.has(c)) continue;
       // the reading card to the right of your view when you opened it; kept ones fan out from home
       const from = c === active[0] ? readAt : this.home;
-      const p = shelfPoint(from, az, -s.drop, s.radius);
+      let p = shelfPoint(from, az, -s.drop, s.radius);
+      // the card you open touching a card already out there: drawn edge to edge to it
+      let faceQ: Quaternion | undefined;
+      if (c === active[0]) {
+        const touch = this.openSnapFor(c, p);
+        if (touch) {
+          p = touch.pose.p;
+          faceQ = touch.pose.q;
+          if (this.activeSnap?.other !== touch.other || this.activeSnap.kind !== touch.kind) this.sound.play('link', p, this.world.session);
+        }
+        this.activeSnap = touch ? { other: touch.other, kind: touch.kind } : null;
+      }
       const m = this.motion.get(c);
       m?.goal.copy(p);
-      if (m) m.face = from.position.clone();
+      if (m) {
+        m.face = from.position.clone();
+        m.faceQ = faceQ;
+      }
       if (snap || !c.mesh.userData.placed) {
         c.mesh.position.copy(p);
         c.mesh.userData.placed = true;
-      }
-      faceTowards(c.mesh, from.position);
+        if (faceQ) c.mesh.quaternion.copy(faceQ);
+        else faceTowards(c.mesh, from.position);
+      } else if (!m) faceTowards(c.mesh, from.position);
     }
+  }
+
+  /** the card you are reading and what it was drawn to when it opened (tests) */
+  activeSnap: { other: NoteCard; kind: Snap['kind'] } | null = null;
+
+  /** What the card opening at `p` touches among the cards already out (it is drawn to the nearest). */
+  private openSnapFor(card: NoteCard, p: Vector3): (Snap & { other: NoteCard }) | null {
+    let best: (Snap & { other: NoteCard }) | null = null;
+    let bestD = Infinity;
+    for (const o of this.cards) {
+      if (o === card || !o.mesh.visible || this.onWall.has(o) || this.decks.isBehind(o) || this.cardTween.get(o)?.kind === 'flip') continue;
+      const pose = this.poseOf(o);
+      const snap = openSnap(p, card.widthM, card.heightM, pose, o.widthM, o.heightM);
+      const dist = pose.p.distanceTo(p);
+      if (snap && dist < bestD) {
+        best = { ...snap, other: o };
+        bestD = dist;
+      }
+    }
+    return best;
   }
 
   private onCard(card: NoteCard, id: string, data: string | undefined): void {
@@ -2707,7 +2733,7 @@ export class NetNoteApp {
 
   // ---------- overview: territories, the map in your hand, insights ----------
 
-  private updateOverview(dt: number, eye: Vector3, quat: Quaternion): void {
+  private updateOverview(dt: number, eye: Vector3, _quat: Quaternion): void {
     if (this.turn) {
       const tn = this.turn;
       const k = reduceMotion() ? 1 : Math.min(1, (performance.now() - tn.t0) / (tn.dur * 1000));
@@ -2727,12 +2753,6 @@ export class NetNoteApp {
     this.territories.target = this.writing ? 0.3 : 1;
     this.territories.maxElevationDeg = this.immersive ? 18 : 9;
     this.territories.update(dt, eye);
-    // on your left palm when you turn it towards you; else (shown from the menu) above the left
-    // controller, or beside the menu
-    const fwd = FORWARD.clone().applyQuaternion(quat).setY(0);
-    if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
-    fwd.normalize();
-    const anchor = new Vector3();
     const palm = this.immersive ? this.leftPalm() : null;
     const palmUp = this.palmUp.update(palm ? palmFacing(palm, eye) : null, dt);
     if (palmUp !== this.wasPalmUp) {
@@ -2740,51 +2760,14 @@ export class NetNoteApp {
       if (palm) this.sound.play(palmUp ? 'open' : 'close', palm.centre, null);
     }
     this.updateFists(eye);
-    this.updateMapHold();
+    this.updatePinches();
     this.updatePull(eye);
     this.updateClap();
     this.updateFlicks();
-    // palm away: the map goes (a short grace so a wobble of the wrist does not flicker it)
-    if (palmUp) this.mapLinger = 0.4;
-    else this.mapLinger = Math.max(0, this.mapLinger - dt);
-    const onHand = palmUp || this.mapLinger > 0;
-    if (this.minimap.visible) this.tourDone('map');
-    this.minimap.target = (onHand || this.mapPinned) && this.graphShown ? 1 : 0;
-    const baseAt: Vector3 | null = null;
-    const left = this.immersive && !palm ? this.leftHand() : null;
-    if (onHand && palm) {
-      // it appears between your hands (where both can reach it) and stays put there
-      if (!this.mapSpot) {
-        const right = this.joints('right', ['wrist', 'middle-finger-phalanx-proximal']);
-        if (right) {
-          const r = right[0]!.clone().lerp(right[1]!, 0.55);
-          this.mapSpot = palm.centre.clone().lerp(r, 0.5);
-          this.mapSpot.y += 0.04;
-        } else this.mapSpot = palm.centre.clone().addScaledVector(palm.normal, MINI_R * 1.3);
-      }
-      anchor.copy(this.mapSpot);
-    } else if (this.mapSpot && this.minimap.visible && !this.mapPinned) {
-      anchor.copy(this.mapSpot); // fading out where it was, not jumping away
-    } else if (left) anchor.copy(left).setY(left.y + 0.13);
-    else {
-      const side = new Vector3().crossVectors(fwd, new Vector3(0, 1, 0)).normalize();
-      anchor
-        .copy(this.dock.mesh.position)
-        .addScaledVector(side, -0.34)
-        .setY(this.dock.mesh.position.y + MINI_R + 0.03);
-    }
-    this.graph.root.updateMatrixWorld();
-    const headLocal = eye.clone().applyMatrix4(this.graph.root.matrixWorld.clone().invert());
-    this.minimap.place(dt, anchor, this.graph.root.quaternion, this.graph.selected, headLocal, fwd, baseAt);
-    if (!this.minimap.visible && !onHand) this.mapSpot = null; // next time, where your hands are then
   }
 
-  private mapPinned = false;
   private readonly palmUp = new PalmUp();
   private wasPalmUp = false;
-  /** where the map was put when it appeared between your hands (it stays there) */
-  private mapSpot: Vector3 | null = null;
-  private mapLinger = 0;
 
   /** The left palm (centre and facing) from the tracked hand joints, or null without a left hand. */
   private leftPalm(): PalmPose | null {
@@ -2799,8 +2782,8 @@ export class NetNoteApp {
   /** tests: the hands' shape (the emulator's hands cannot close) */
   fistOverride: { left: boolean; right: boolean } | null = null;
   private readonly pinches = {
-    left: { on: false, grab: false, at: new Vector3() },
-    right: { on: false, grab: false, at: new Vector3() },
+    left: { on: false, at: new Vector3() },
+    right: { on: false, at: new Vector3() },
   };
   /** both hands are holding the map: the line between the two pinches last frame */
   /** the menu bar put away with the left hand (palm towards you, a quick pinch) */
@@ -3179,14 +3162,13 @@ export class NetNoteApp {
     ro.sprite.visible = true;
   }
 
-  private updateMapHold(): void {
-    const reach = 0.45; // both hands pinching anywhere near the map work it
-    const centre = this.minimap.group.position;
+  /** Pinches of each hand (for the menu gesture, and so a fist is never read as a pinch). */
+  private updatePinches(): void {
     for (const h of ['left', 'right'] as const) {
       const st = this.pinches[h];
       const j = this.immersive ? this.joints(h, ['thumb-tip', 'index-finger-tip']) : null;
       if (!j) {
-        st.on = st.grab = false;
+        st.on = false;
         continue;
       }
       const gap = j[0]!.distanceTo(j[1]!);
@@ -3194,8 +3176,6 @@ export class NetNoteApp {
       // hysteresis, so a held pinch does not flicker; a fist is never a pinch
       st.on = was ? gap < 0.035 : gap < 0.018 && !this.fists[h].on;
       st.at.copy(j[0]!).lerp(j[1]!, 0.5);
-      if (st.on && !was) st.grab = this.minimap.visible && st.at.distanceTo(centre) < reach;
-      if (!st.on) st.grab = false;
       // the menu gesture (as on Meta's own menu): left palm towards you, a quick pinch and let go
       if (h === 'left') {
         if (st.on && !was) this.menuPinch = this.wasPalmUp && !this.pinches.right.on ? { t: performance.now(), spoiled: false } : null;
@@ -3209,14 +3189,6 @@ export class NetNoteApp {
       }
     }
     if (this.menuPinch && this.pinches.right.on) this.menuPinch.spoiled = true; // a two-hand hold, not the menu
-    // (the map is not turned or zoomed with two hands any more: two fists turn and zoom the web itself)
-  }
-
-  /** A pinch made right at the hand map belongs to the map, not to the room behind it. */
-  private atMap(e: XRPointerEvent): boolean {
-    if (!this.minimap.visible || isScreenPointer(e)) return false;
-    const p = e.pointerPosition;
-    return this.minimap.group.position.distanceTo(new Vector3(p.x, p.y, p.z)) < 0.45;
   }
 
   private touchOn = { left: true, right: true };
@@ -3460,11 +3432,6 @@ export class NetNoteApp {
         if (this.insightsPanel.mesh.visible) this.closeInsights();
         else this.openInsights();
         break;
-      case 'map':
-        this.mapPinned = !this.mapPinned;
-        this.minimap.target = this.mapPinned ? 1 : 0;
-        this.dock.setActive('map', this.mapPinned);
-        break;
       case 'wall': {
         // put the card you are reading on the wall (or just show where the wall is)
         const active = this.cards.find((c) => !this.pinned.has(c.path ?? '') && !this.onWall.has(c));
@@ -3557,8 +3524,7 @@ export class NetNoteApp {
     const order: [keyof NetNoteApp['tour'], string, Gesture][] = [
       ['clap', tr.tipClap, 'clap'],
       ['read', tr.tipPinch, 'pinch'],
-      ['map', tr.xrTourMap, 'palm'],
-      ['move', tr.tipMapHold, 'twohand'],
+      ['move', tr.tipTwoHands, 'twohand'],
       ['connect', tr.tipConnect, 'drag'],
       ['wall', tr.xrTourWall, 'look'],
       ['insights', tr.xrTourInsights, 'tap'],
@@ -3584,7 +3550,10 @@ export class NetNoteApp {
       if (!this.moved.has(c) && c.mesh.userData.placed) {
         if (reduced) c.mesh.position.copy(m.goal);
         else c.mesh.position.lerp(m.goal, follow(MOTION.glide, dt));
-        faceTowards(c.mesh, m.face ?? this.home.position);
+        if (m.faceQ) {
+          if (reduced) c.mesh.quaternion.copy(m.faceQ);
+          else c.mesh.quaternion.slerp(m.faceQ, follow(MOTION.glide, dt));
+        } else faceTowards(c.mesh, m.face ?? this.home.position);
       }
       const age = (now - m.born) / 1000;
       const arriving = this.materializer.arrivalAge(c.mesh);
@@ -4116,7 +4085,6 @@ export class NetNoteApp {
     composer: boolean;
     search: boolean;
     insights: boolean;
-    minimap: boolean;
     path: string[] | null;
     pathPick: string | null;
     touring: boolean;
@@ -4136,7 +4104,6 @@ export class NetNoteApp {
       composer: this.writing,
       search: this.search.mesh.visible,
       insights: this.insightsPanel.mesh.visible,
-      minimap: this.minimap.visible,
       path: this.path,
       pathPick: this.pathPick,
       touring: !!this.touring,

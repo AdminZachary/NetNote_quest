@@ -8,7 +8,7 @@ import { COLORS } from '../theme';
 import { font, panelBackground, roundRect, type Ctx } from './draw';
 import { Surface } from './surface';
 
-export type DockAction = 'new' | 'search' | 'wall' | 'topics' | 'map' | 'more' | 'recenter' | 'exit';
+export type DockAction = 'new' | 'search' | 'wall' | 'topics' | 'more' | 'recenter' | 'exit';
 
 const W = 1400;
 const H = 200;
@@ -18,7 +18,6 @@ const ICONS: Record<DockAction, string> = {
   search: '⌕',
   wall: '▦',
   topics: '✦',
-  map: '◉',
   more: '⋯',
   recenter: '⟲',
   exit: '⏏',
@@ -26,7 +25,7 @@ const ICONS: Record<DockAction, string> = {
 
 export class Dock extends Surface {
   active = new Set<DockAction>();
-  actions: DockAction[] = ['new', 'search', 'wall', 'topics', 'map', 'more', 'recenter', 'exit'];
+  actions: DockAction[] = ['new', 'search', 'wall', 'topics', 'more', 'recenter', 'exit'];
   status = '';
 
   constructor(widthM = 0.56) {
@@ -56,7 +55,6 @@ export class Dock extends Surface {
       search: tr.menuSearch,
       wall: tr.menuWall,
       topics: tr.menuOverview,
-      map: tr.menuMap,
       more: tr.menuMore,
       recenter: tr.menuRecenter,
       exit: tr.menuExit,

@@ -59,6 +59,12 @@ export class Media {
     private readonly onReady: () => void,
   ) {}
 
+  /** Is anything still loading (its placeholder is animated)? */
+  get busy(): boolean {
+    for (const m of this.items.values()) if (!m.image && !m.failed) return true;
+    return false;
+  }
+
   /** Forget everything (another library was opened). */
   clear(): void {
     this.items.clear();
@@ -165,8 +171,115 @@ export class Media {
 }
 
 /**
+ * The loading animation, drawn into (x, y, w, h): a band of light sweeping across, and in the middle
+ * a PDF page whose lines fill in under a scanning line (a picture: a turning arc), with the label and
+ * dots that count up underneath. Depends only on the clock, so repainting it each frame animates it.
+ */
+export function drawLoading(ctx: Ctx, kind: FileKind | null, label: string, x: number, y: number, w: number, h: number, now = performance.now()): void {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  // a soft diagonal band of light sweeping left to right, every 1.6 s
+  const k = (now % 1600) / 1600;
+  const bx = x - w * 0.6 + k * w * 2.2;
+  const g = ctx.createLinearGradient(bx - w * 0.3, y, bx + w * 0.3, y + h * 0.25);
+  g.addColorStop(0, 'rgba(95, 242, 255, 0)');
+  g.addColorStop(0.5, 'rgba(95, 242, 255, 0.10)');
+  g.addColorStop(1, 'rgba(95, 242, 255, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(x, y, w, h);
+  ctx.restore();
+
+  const size = Math.max(36, Math.min(w, h) * 0.3);
+  const cx = x + w / 2;
+  const cy = y + h / 2 - (h > 160 ? 22 : 0);
+  ctx.save();
+  ctx.lineCap = 'round';
+  if (kind === 'pdf' && h > 120) {
+    // a page with a folded corner; its text lines appear one by one under a line scanning down
+    const pw = size * 0.72;
+    const ph = size;
+    const px = cx - pw / 2;
+    const py = cy - ph / 2;
+    const fold = pw * 0.26;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + pw - fold, py);
+    ctx.lineTo(px + pw, py + fold);
+    ctx.lineTo(px + pw, py + ph);
+    ctx.lineTo(px, py + ph);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(95, 242, 255, 0.06)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(95, 242, 255, 0.75)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(px + pw - fold, py);
+    ctx.lineTo(px + pw - fold, py + fold);
+    ctx.lineTo(px + pw, py + fold);
+    ctx.stroke();
+    const t = (now % 1400) / 1400;
+    const rows = 5;
+    const top = py + fold + 8;
+    const step = (ph - fold - 18) / rows;
+    for (let i = 0; i < rows; i++) {
+      const ly = top + i * step;
+      const shown = Math.max(0, Math.min(1, t * (rows + 1) - i));
+      if (!shown) continue;
+      const full = (i === rows - 1 ? 0.55 : 0.8) * (pw - 20);
+      ctx.strokeStyle = `rgba(234, 251, 255, ${0.25 + 0.35 * shown})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(px + 10, ly);
+      ctx.lineTo(px + 10 + full * shown, ly);
+      ctx.stroke();
+    }
+    const sy = py + 6 + t * (ph - 12);
+    const sg = ctx.createLinearGradient(px, sy, px + pw, sy);
+    sg.addColorStop(0, 'rgba(95, 242, 255, 0)');
+    sg.addColorStop(0.5, 'rgba(95, 242, 255, 0.95)');
+    sg.addColorStop(1, 'rgba(95, 242, 255, 0)');
+    ctx.strokeStyle = sg;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px - 8, sy);
+    ctx.lineTo(px + pw + 8, sy);
+    ctx.stroke();
+  } else {
+    // a faint ring with a bright arc running round it
+    const r = Math.min(size * 0.42, h * 0.3);
+    ctx.strokeStyle = 'rgba(95, 242, 255, 0.18)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    const a = ((now % 1100) / 1100) * Math.PI * 2;
+    const len = Math.PI * (0.5 + 0.35 * Math.sin(now / 420));
+    ctx.strokeStyle = COLORS.accent;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, a, a + len);
+    ctx.stroke();
+  }
+  ctx.restore();
+  if (h > 90) {
+    const dots = '.'.repeat(1 + (Math.floor(now / 400) % 3));
+    ctx.fillStyle = COLORS.textDim;
+    ctx.font = font(26, 500);
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    const ty = Math.min(y + h - 24, cy + size * 0.5 + 34);
+    ctx.fillText(fit(ctx, label, w - 40) + dots, cx, ty);
+    ctx.textAlign = 'left';
+  }
+}
+
+/**
  * Draw a picture or a PDF's first page into (x, y, w, h) of a panel, with a frame, and for a PDF a
- * strip saying it can be opened. Clipped to the panel's visible band [clipTop, clipBottom).
+ * strip saying it can be opened. While it loads, an animation plays there: returns true then (the
+ * panel should be repainted again soon).
  */
 export function drawMedia(
   ctx: Ctx,
@@ -178,7 +291,8 @@ export function drawMedia(
   h: number,
   hover: boolean,
   labels: { loading: string; failed: string; pdf: (pages: number) => string },
-): void {
+): boolean {
+  const loading = !!m && !m.image && !m.failed;
   ctx.save();
   roundRect(ctx, x, y, w, h, 14);
   ctx.fillStyle = 'rgba(255,255,255,0.05)';
@@ -186,6 +300,7 @@ export function drawMedia(
   ctx.save();
   ctx.clip();
   if (m?.image) ctx.drawImage(m.image, x, y, w, h);
+  else if (loading) drawLoading(ctx, m.kind, `${labels.loading} · ${name}`, x, y, w, m.kind === 'pdf' ? h - 58 : h);
   else {
     ctx.fillStyle = COLORS.textDim;
     ctx.font = font(28, 500);
@@ -202,7 +317,7 @@ export function drawMedia(
     ctx.fillStyle = hover ? COLORS.accent : COLORS.text;
     ctx.font = font(27, 600);
     ctx.textBaseline = 'middle';
-    ctx.fillText(fit(ctx, `📄 ${name} · ${labels.pdf(m.pages ?? 0)}`, w - 36), x + 18, y + h - sh / 2);
+    ctx.fillText(fit(ctx, `📄 ${name} · ${m.pages ? labels.pdf(m.pages) : labels.loading}`, w - 36), x + 18, y + h - sh / 2);
   }
   ctx.restore();
   roundRect(ctx, x, y, w, h, 14);
@@ -210,4 +325,5 @@ export function drawMedia(
   ctx.strokeStyle = hover ? COLORS.accent : 'rgba(255,255,255,0.16)';
   ctx.stroke();
   ctx.restore();
+  return loading;
 }

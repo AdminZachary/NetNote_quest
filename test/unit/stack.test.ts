@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from '@iwsdk/core';
-import { Decks, easeOutQuint, flipPath, pileStackSlot, onTopOf, SNAP_GAP, snapTo, spreadSlot, stackSlot, toLocal } from '../../src/xr/cards/stack';
+import { Decks, easeOutQuint, flipPath, pileStackSlot, onTopOf, openSnap, SNAP_GAP, snapTo, spreadSlot, stackSlot, toLocal } from '../../src/xr/cards/stack';
 
 const W = 0.7;
 const H = 0.875;
@@ -111,5 +111,26 @@ describe('a deck of cards', () => {
     d.remove('c');
     d.remove('b');
     expect(d.of('a')).toBeUndefined();
+  });
+});
+
+describe('openSnap', () => {
+  const other = { p: new Vector3(0, 1.4, -1), q: new Quaternion() };
+  it('puts a card opened right over another beside it, never into a deck', () => {
+    const s = openSnap(new Vector3(0.02, 1.41, -0.98), 0.7, 0.875, other, 0.7, 0.875);
+    expect(s?.kind).toBe('right');
+    expect(s!.pose.p.x).toBeCloseTo(0.7 + 0.014, 5);
+    expect(s!.pose.p.y).toBeCloseTo(1.4, 5);
+  });
+  it('goes to the side it leans to', () => {
+    expect(openSnap(new Vector3(-0.05, 1.4, -1), 0.7, 0.875, other, 0.7, 0.875)?.kind).toBe('left');
+  });
+  it('draws a card touching an edge to that edge', () => {
+    const s = openSnap(new Vector3(0.74, 1.45, -1), 0.7, 0.875, other, 0.7, 0.875);
+    expect(s?.kind).toBe('right');
+    expect(s!.pose.p.y).toBeCloseTo(1.4, 5);
+  });
+  it('leaves a card that touches nothing where it is', () => {
+    expect(openSnap(new Vector3(2, 1.4, -1), 0.7, 0.875, other, 0.7, 0.875)).toBeNull();
   });
 });

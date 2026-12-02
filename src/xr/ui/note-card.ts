@@ -36,7 +36,8 @@ export interface CardModel {
 export interface CardMedia {
   /** height / width of what `target` names (null while unknown or not a picture / PDF) */
   aspect(target: string): number | null;
-  draw(ctx: Ctx, target: string, x: number, y: number, w: number, h: number, hover: boolean): void;
+  /** returns true while what it drew is still loading (an animation: paint again soon) */
+  draw(ctx: Ctx, target: string, x: number, y: number, w: number, h: number, hover: boolean): boolean;
   /** bumps when something finished loading */
   readonly version: number;
 }
@@ -88,7 +89,11 @@ export class NoteCard extends Surface {
     this.invalidate();
   }
 
+  /** something embedded in the card was still loading when it was last painted (it animates) */
+  mediaLoading = false;
+
   protected paint(ctx: Ctx): void {
+    this.mediaLoading = false;
     const m = this.model;
     this.setRim(COLORS.accent); // the plate is always the HUD colour; the note's topic colour is its dot
     panelBackground(ctx, W, H, 40, m ? hexA(m.color, 0.55) : COLORS.panelEdge);
@@ -171,7 +176,11 @@ export class NoteCard extends Surface {
       BODY_BOTTOM,
       undefined,
       hoverTarget,
-      media ? (target, x, y, w, h, hover) => media.draw(ctx, target, x, y, w, h, hover) : undefined,
+      media
+        ? (target, x, y, w, h, hover) => {
+            if (media.draw(ctx, target, x, y, w, h, hover)) this.mediaLoading = true;
+          }
+        : undefined,
     );
     for (const l of links) if (l.y + l.h > BODY_TOP && l.y < BODY_BOTTOM) this.hit({ id: 'link', data: l.target, x: l.x, y: l.y, w: l.w, h: l.h });
     if (this.maxScroll > 0) {
