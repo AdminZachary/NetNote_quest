@@ -1325,6 +1325,7 @@ async function cardsInAir(browser) {
     const at = app.fists.right.at.clone();
     const now = performance.now();
     app.grab.trail = [0.2, 0.15, 0.1].map((s) => ({ t: now - s * 1000, p: at.clone().add(new V(-2 * s, 0, 0)) })).concat([{ t: now, p: at.clone() }]);
+    app.crushHomed = [];
     app.fistOverride = { left: false, right: false };
     await wait(40);
     const crushing = app.crushed.size + panels.filter((c) => !c.mesh.visible).length;
@@ -1332,10 +1333,11 @@ async function cardsInAir(browser) {
     const burst = app.shatter.busy;
     await wait(600);
     const left = names.filter((p) => app.cards.some((c) => c.path === p));
+    const homed = [...app.crushHomed].sort().join();
     app.fistOverride = null;
     await wait(200);
     const gate = app.gestureGate.right.noFlickUntil > now && !app.rayHidden.right;
-    return { gate, names, hover, early, held, look, carried, crushing, burst, left, letGo: app.lastLetGo };
+    return { gate, names, hover, early, held, look, carried, crushing, burst, left, homed, letGo: app.lastLetGo };
   });
   check(
     'a fist with its ray on a stack (from afar) lights its edges and loses its ray; held a moment it takes the stack, visibly (squeezed, light where it was taken), and the stack comes along',
@@ -1352,8 +1354,8 @@ async function cardsInAir(browser) {
     JSON.stringify(thrown),
   );
   check(
-    'thrown away, every panel in the stack breaks into points of light flung along the throw, and all of them close (the hand opening is not taken for a flick; the ray comes back)',
-    thrown.gate && thrown.crushing === thrown.names.length && thrown.burst && thrown.left.length === 0,
+    'thrown away, every panel in the stack breaks into points of light flung along the throw that then fly back each into its own star, and all of them close (the hand opening is not taken for a flick; the ray comes back)',
+    thrown.gate && thrown.crushing === thrown.names.length && thrown.burst && thrown.left.length === 0 && thrown.homed === [...thrown.names].sort().join(),
     JSON.stringify(thrown),
   );
   // piles on the wall: let a card go right on top of one hanging there, then another

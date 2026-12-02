@@ -3394,7 +3394,7 @@ export class NetNoteApp {
 
   /**
    * Throw away `panels`: each one breaks into its own points of light, which fly off along the throw
-   * and fade, the front panel first and the ones behind a beat later. Returns what closed (tests).
+   * and then back into its star, the front panel first and the ones behind a beat later. Returns what closed (tests).
    */
   crush(panels: Panel[], at: Vector3, vel: Vector3): string[] {
     const names = panels.map((c) => (c instanceof NoteCard ? (c.path ?? 'card') : (c.model?.path ?? 'file')));
@@ -3426,10 +3426,19 @@ export class NetNoteApp {
     }
   }
 
+  /** Paths whose thrown panels' light went back to their stars (tests). */
+  crushHomed: string[] = [];
+
   private finishCrush(c: Panel, vel: Vector3): void {
-    if (!reduceMotion() && c.mesh.visible)
-      this.shatter.burst(c.mesh, c.widthM * c.mesh.scale.x, c.heightM * c.mesh.scale.y, c.canvas, vel.clone().normalize(), null);
-    // gone at once (closeCard must not also stream it back into its star)
+    // its light flies off along the throw, then back into its own star (a file with no star just fades)
+    const path = c instanceof NoteCard ? c.path : c.model?.path;
+    const star = path ? this.graph.worldPos(path) : null;
+    if (!reduceMotion() && c.mesh.visible) {
+      const s = c.mesh.scale;
+      this.shatter.burst(c.mesh, c.widthM * s.x, c.heightM * s.y, c.canvas, vel.clone().normalize(), null, star, star ? this.graph.colorOf(path!) : undefined);
+      if (star) this.crushHomed.push(path!);
+    }
+    // gone at once (closeCard must not send a second stream)
     c.mesh.visible = false;
     this.crushed.delete(c);
     if (c instanceof NoteCard) {
