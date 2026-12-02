@@ -23,9 +23,9 @@ import { dotTexture } from './materialize';
 
 export const SHATTER_SECONDS = 1.05;
 /** with a home: seconds out along the throw, the most a point waits to turn back, and its trip home */
-const OUT_S = 0.55;
+const OUT_S = 0.8;
 const TURN_S = 0.3;
-const HOME_S = 0.8;
+const HOME_S = 1.0;
 export const HOMING_SECONDS = OUT_S + TURN_S + HOME_S;
 const ease = (x: number): number => (x < 0.5 ? 4 * x * x * x : 1 - (-2 * x + 2) ** 3 / 2);
 const MAX_POINTS = 2200;
@@ -118,7 +118,11 @@ export class Shatter {
     const pic = samplePicture(canvas, cols, rows);
     const centre = new Vector3().setFromMatrixPosition(panel.matrixWorld);
     const from = hit ?? centre;
-    const push = dir.clone().normalize();
+    // a thrown panel (one going home) is flung much further than a flicked one
+    const push = dir
+      .clone()
+      .normalize()
+      .multiplyScalar(home ? 2.6 : 1);
     const p0: number[] = [];
     const col: number[] = [];
     const p = new Vector3();
