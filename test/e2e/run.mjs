@@ -669,6 +669,115 @@ async function immersive(browser) {
       'Walking helps @14|Walking helps  @15|Walking helps  x@16|Walking helps  @15|Walking helps @14|Walking helps@13|Walking helps@13|Walking helps@13|Walking helps@13|Walking helps@13|Walking helpsy@14',
     quest.join('|'),
   );
+  // Changing text the headset keyboard never typed: select it on the panel (double pinch = word,
+  // drag across it, "Sentence"), then the Quest keyboard's typing replaces it and ⌫ removes it
+  const sel = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    a.openEditor('Sleep.md');
+    a.input.setText('Sleep helps memory. Naps help too.');
+    a.onEditor('type');
+    const f = a.input.field;
+    let buf = '';
+    const write = (v) => {
+      f.value = v;
+      f.setSelectionRange(0, 0);
+      f.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
+    };
+    const key = async (ch) => {
+      buf += ch;
+      write('');
+      write(buf);
+      await wait(50);
+    };
+    // a double pinch on "memory": the word is selected, nothing changes yet
+    a.input.setCaret(14);
+    a.input.selectWord(14);
+    await wait(60);
+    const word = { sel: a.input.selection, text: a.input.text, drawn: a.editor.model.sel };
+    await key('s');
+    await key('l');
+    const replaced = a.input.text;
+    // drag across "Naps" on the panel (canvas points from the text box layout)
+    a.editor.update();
+    const spot = (i) => {
+      for (let x = 0; x < 1000; x += 2) if ((a.editor.caretAtPoint({ x: 70 + x, y: 146 + 38 }) ?? -1) >= i) return { x: 70 + x, y: 146 + 38 };
+      return null;
+    };
+    const t = a.input.text;
+    const from = spot(t.indexOf('Naps'));
+    const to = spot(t.indexOf('Naps') + 4);
+    a.editor.onSelectDrag(from, to, true);
+    const dragged = a.input.selection ? t.slice(...a.input.selection) : null;
+    // ⌫ on the panel removes the whole selection, with the keyboard's buffer long empty
+    a.onEditor('back');
+    const cut = a.input.text;
+    // "Sentence" selects the first sentence; typing replaces it
+    a.input.setCaret(2);
+    a.onEditor('sentence');
+    const sentence = a.input.selection ? a.input.text.slice(...a.input.selection) : null;
+    a.editor.lastPoint = from;
+    a.textTap = null;
+    a.onEditor('type'); // a pinch drops the selection again (the cursor goes where it landed)
+    const dropped = a.input.selection;
+    a.closeEditor();
+    return { word, replaced, dragged, cut, sentence, dropped };
+  });
+  check(
+    'a double pinch selects a word; the headset keyboard then types over it (text it never typed itself)',
+    JSON.stringify(sel.word.sel) === '[12,18]' &&
+      sel.word.text === 'Sleep helps memory. Naps help too.' &&
+      !!sel.word.drawn &&
+      sel.replaced === 'Sleep helps sl. Naps help too.',
+    JSON.stringify(sel),
+  );
+  check(
+    'dragging across the text selects it, and the panel ⌫ removes the whole selection',
+    sel.dragged === 'Naps' && sel.cut === 'Sleep helps sl.  help too.',
+    JSON.stringify(sel),
+  );
+  check(
+    '"Sentence" selects the sentence around the cursor; a pinch drops the selection',
+    sel.sentence === 'Sleep helps sl.' && sel.dropped === null,
+    JSON.stringify(sel),
+  );
+  // the same with a real hand: pinch on the text, drag the ray along it, let go
+  const rayDrag = await page.evaluate(async () => {
+    const a = window.netnote.app;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    a.openEditor('Sleep.md');
+    a.input.setText('Sleep helps memory. Naps help too.');
+    await wait(600);
+    const ed = a.editor;
+    const V = ed.mesh.position.constructor;
+    const Q = ed.mesh.quaternion.constructor;
+    const at = (px, py) => ed.mesh.localToWorld(new V((px / 1100 - 0.5) * ed.widthM, (0.5 - py / 1180) * ed.heightM, 0));
+    const hand = window.IWER_DEVICE.hands.right;
+    const from = ed.mesh.position.clone().add(new V(0.12, 0.25, 0.45));
+    const aim = (t) => {
+      hand.position.set(from.x, from.y, from.z);
+      const q = new Q().setFromUnitVectors(new V(0, 0, -1), t.clone().sub(from).normalize());
+      hand.quaternion.set(q.x, q.y, q.z, q.w);
+    };
+    aim(at(80, 184));
+    await wait(400);
+    hand.updatePinchValue(1);
+    await wait(250);
+    for (let x = 80; x <= 330; x += 25) {
+      aim(at(x, 184));
+      await wait(70);
+    }
+    hand.updatePinchValue(0);
+    await wait(300);
+    const out = { sel: a.input.selection, text: a.input.text, keyboard: a.input.typing };
+    a.closeEditor();
+    return out;
+  });
+  check(
+    'with a hand: pinching the text and dragging along it selects that stretch (and asks for the keyboard)',
+    !!rayDrag.sel && rayDrag.sel[0] <= 1 && rayDrag.sel[1] >= 6 && rayDrag.keyboard,
+    JSON.stringify(rayDrag),
+  );
   // Every one-line field (Find, a new name, a wall's name, a link's reason): the headset keyboard
   // sends Return BEFORE it hands its text over (with no input event). Finishing on Return must wait
   // for the text, or the field closes empty and the words arrive after nobody is listening.
@@ -907,7 +1016,7 @@ async function cardsInAir(browser) {
     read.shown && read.right > 15 && read.right < 30 && read.below > 4 && read.below < 14 && read.dist > 0.9 && read.dist < 1.3,
     JSON.stringify(read),
   );
-  // a card opened by pinching a star that comes out touching a card already there is drawn to it
+  // a card opened by pinching a star that comes out touching a card already there goes onto it (a deck)
   const drawn = await page.evaluate(async () => {
     const { app } = window.netnote;
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
@@ -922,16 +1031,12 @@ async function cardsInAir(browser) {
     app.select('Memory.md');
     await wait(1800);
     const b = app.cards.find((c) => c.path === 'Memory.md');
-    const l = b.mesh.position.clone().sub(a.mesh.position).applyQuaternion(a.mesh.quaternion.clone().invert());
     const out = {
       to: app.activeSnap?.other === a,
       kind: app.activeSnap?.kind,
-      x: +l.x.toFixed(3),
-      y: +l.y.toFixed(3),
-      z: +l.z.toFixed(3),
-      want: +((a.widthM + b.widthM) / 2).toFixed(3),
+      deck: app.decks.of(b)?.cards.map((c) => c.path),
+      front: +b.mesh.position.distanceTo(app.decks.of(b)?.base.p ?? a.mesh.position).toFixed(3),
       turn: +b.mesh.quaternion.angleTo(a.mesh.quaternion).toFixed(3),
-      deck: !!app.decks.of(b),
     };
     app.closeCard(b);
     app.closeCard(a);
@@ -939,13 +1044,8 @@ async function cardsInAir(browser) {
     return out;
   });
   check(
-    'a note opened next to a card already out comes out drawn edge to edge to it (not overlapping, never into its deck)',
-    drawn.to &&
-      /left|right|above|below/.test(drawn.kind) &&
-      Math.abs(Math.abs(drawn.x) - drawn.want - 0.014) < 0.03 &&
-      Math.abs(drawn.z) < 0.02 &&
-      drawn.turn < 0.05 &&
-      !drawn.deck,
+    'a note opened touching a card already out goes onto it once it has come out: a deck, the new one in front',
+    drawn.to && drawn.kind === 'stack' && drawn.deck?.join() === 'Memory.md,Sleep.md' && drawn.front < 0.01 && drawn.turn < 0.02,
     JSON.stringify(drawn),
   );
   const r = await page.evaluate(async () => {
@@ -970,10 +1070,9 @@ async function cardsInAir(browser) {
     app.placeCard(a); // let go somewhere: it stays
     const b = await open('Memory.md');
     const kept = app.cards.includes(a) && a !== b;
-    place(b, a, a.widthM + 0.05, 0.03, 0.08); // let go near its right edge
-    await wait(150);
-    const pulling = local(a, b.mesh.position).x; // on its way, with a little overshoot
-    await wait(500);
+    place(b, a, a.widthM + 0.1, 0.03, 0.08); // let go beside it, a gap between them
+    await wait(650);
+    const pulling = app.decks.of(b) ? 1 : 0;
     const side = local(a, b.mesh.position);
     const sameTurn = b.mesh.quaternion.angleTo(a.mesh.quaternion);
     // two more let go right over A: a deck, the last one in front
@@ -1037,8 +1136,8 @@ async function cardsInAir(browser) {
   });
   check('a card let go in the air stays, and the next note opens in a new card', r.kept, JSON.stringify(r.kept));
   check(
-    'let go near the edge of another card, it is drawn edge to edge (a slight overshoot), level and in the same plane',
-    r.pulling > r.w && Math.abs(r.side[0] - (r.w + 0.014)) < 0.003 && Math.abs(r.side[1]) < 0.003 && Math.abs(r.side[2]) < 0.003 && r.sameTurn < 0.01,
+    'let go beside another card with a gap between them, it stays just where it was let go (no deck)',
+    r.pulling === 0 && Math.abs(r.side[0] - (r.w + 0.1)) < 0.01 && Math.abs(r.side[1] - 0.03) < 0.01,
     JSON.stringify({ pulling: r.pulling, side: r.side, turn: r.sameTurn }),
   );
   check(
@@ -1100,7 +1199,58 @@ async function cardsInAir(browser) {
     clicked?.[0] === strip.path && clicked.length === 3,
     JSON.stringify({ strip, clicked }),
   );
-  // a flick at a stack takes the card on top first; both hands pressed together on it close the rest
+  // a deck of two or more has a bar under it: pinch it and move, and the whole deck comes along
+  const barInfo = await page.evaluate(() => {
+    const { app } = window.netnote;
+    const d = app.decks.decks[0];
+    const it = app.deckBars.find((x) => x.deck === d);
+    const bar = it?.bar.group;
+    if (!bar) return { bar: false };
+    const local = bar.position.clone().sub(d.base.p).applyQuaternion(d.base.q.clone().invert());
+    return { bar: bar.visible, below: local.y, h: d.cards[0].heightM, base: d.base.p.toArray(), at: bar.position.toArray() };
+  });
+  check(
+    'a deck has a bar under it (just below its front panel)',
+    barInfo.bar && barInfo.below < -barInfo.h / 2 && barInfo.below > -barInfo.h / 2 - 0.12,
+    JSON.stringify(barInfo),
+  );
+  await page.evaluate(() => {
+    const { app } = window.netnote;
+    const V = app.home.position.constructor;
+    const Q = app.graph.root.quaternion.constructor;
+    const target = new V(...app.deckBars[0].bar.group.position.toArray());
+    const hand = window.IWER_DEVICE.hands.right;
+    const from = new V(0.15, 1.2, -0.2);
+    hand.position.set(from.x, from.y, from.z);
+    const q = new Q().setFromUnitVectors(new V(0, 0, -1), target.clone().sub(from).normalize());
+    hand.quaternion.set(q.x, q.y, q.z, q.w);
+  });
+  await page.waitForTimeout(400);
+  const base0 = await page.evaluate(() => window.netnote.app.decks.decks[0].base.p.toArray());
+  await pinch(page, 1);
+  await page.waitForTimeout(200);
+  await page.evaluate(async () => {
+    const hand = window.IWER_DEVICE.hands.right;
+    for (let i = 1; i <= 8; i++) {
+      hand.position.set(0.15 + i * 0.03, 1.2 + i * 0.01, -0.2);
+      await new Promise((r) => setTimeout(r, 70));
+    }
+  });
+  await pinch(page, 0);
+  await page.waitForTimeout(700);
+  const moved = await page.evaluate((b0) => {
+    const { app } = window.netnote;
+    const d = app.decks.decks[0];
+    const V = d.base.p.constructor;
+    const front = d.cards[0];
+    return { by: d.base.p.distanceTo(new V(...b0)), n: d.cards.length, follow: front.mesh.position.distanceTo(d.base.p) };
+  }, base0);
+  check(
+    'dragging the bar under a deck moves the whole deck (its panels follow)',
+    moved.by > 0.12 && moved.n === 3 && moved.follow < 0.02,
+    JSON.stringify(moved),
+  );
+  // a flick at a stack takes the card on top first
   const gone = await page.evaluate(async () => {
     const { app } = window.netnote;
     const wait = (ms) => new Promise((res) => setTimeout(res, ms));
@@ -1114,21 +1264,73 @@ async function cardsInAir(browser) {
     const flicked = app.flickAway(from, aimAt.clone().sub(from).normalize());
     await wait(100);
     const left = app.decks.of(behind)?.cards.map((c) => c.path) ?? [behind.path];
-    const rest = left.slice();
-    const squashed = app.squashAway(from, aimAt.clone().sub(from).normalize());
-    await wait(600);
-    const stillOpen = rest.filter((p) => app.cards.some((c) => c.path === p));
-    return { before, flicked, left, squashed, stillOpen };
+    return { before, flicked, left };
   });
   check(
     'a flick at a stack of cards blows away the one on top first, even aimed at one behind',
     gone.flicked === gone.before[0] && gone.left.length === gone.before.length - 1 && !gone.left.includes(gone.flicked),
     JSON.stringify(gone),
   );
+  // one hand closes on the stack (a fist), carries it, and throws it away: crushed into light, gone
+  const thrown = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    // a stack of two again (what the flick left, plus one more on top)
+    const under = app.cards.find((c) => c.path === 'Caffeine.md') ?? app.cards.find((c) => !app.onWall.has(c));
+    app.select('Walking.md');
+    await wait(400);
+    const w = app.cards.find((c) => c.path === 'Walking.md');
+    w.mesh.position.copy(under.mesh.position);
+    app.moved.add(w);
+    app.placeCard(w);
+    await wait(500);
+    const deck = app.decks.of(w);
+    const names = deck?.cards.map((c) => c.path) ?? [];
+    const panels = [...(deck?.cards ?? [])];
+    const hand = window.IWER_DEVICE.hands.right;
+    const V = deck.base.p.constructor;
+    hand.quaternion.set(0, 0, 0, 1);
+    // put the hand so that the middle of its back is just in front of the stack
+    const want = deck.base.p.clone().add(new V(0, 0, 0.06).applyQuaternion(deck.base.q));
+    for (let i = 0; i < 4; i++) {
+      await wait(80);
+      const off = want.clone().sub(app.fists.right.at);
+      const p = hand.position;
+      hand.position.set(p.x + off.x, p.y + off.y, p.z + off.z);
+    }
+    app.fistOverride = { left: false, right: true };
+    await wait(150);
+    const held = !!app.grab && app.grab.panels.length === names.length;
+    // carried: the stack comes along with the hand
+    const b0 = deck.base.p.clone();
+    hand.position.set(hand.position.x, hand.position.y + 0.08, hand.position.z);
+    await wait(200);
+    const carried = deck.base.p.distanceTo(b0);
+    // and thrown: a quick swing to the side, then the hand opens. (The emulator draws a few frames a
+    // second and eases its hands, so the swing it sees is slow: the last fifth of a second of the hand's
+    // path is given as the swing a real hand makes, 2 m/s to the right.)
+    const at = app.fists.right.at.clone();
+    const now = performance.now();
+    app.grab.trail = [0.2, 0.15, 0.1].map((s) => ({ t: now - s * 1000, p: at.clone().add(new V(-2 * s, 0, 0)) })).concat([{ t: now, p: at.clone() }]);
+    app.fistOverride = { left: false, right: false };
+    await wait(40);
+    const crushing = app.crushed.size;
+    await wait(170);
+    const mid = panels.map((c) => +c.mesh.scale.x.toFixed(2));
+    await wait(700);
+    const left = names.filter((p) => app.cards.some((c) => c.path === p));
+    app.fistOverride = null;
+    return { names, held, carried, crushing, mid, left, shatter: app.shatter.busy, letGo: app.lastLetGo };
+  });
   check(
-    'both hands pressed together on a stack close all of its cards (each goes back into its star)',
-    gone.squashed.length === gone.left.length && gone.stillOpen.length === 0,
-    JSON.stringify(gone),
+    'one hand closed on a stack holds it (the whole stack comes along as the hand moves)',
+    thrown.names.length >= 2 && thrown.held && thrown.carried > 0.05,
+    JSON.stringify(thrown),
+  );
+  check(
+    'thrown away, the stack is crushed into a ball of light that bursts, and every panel in it closes',
+    thrown.crushing === thrown.names.length && thrown.mid.every((x) => x < 0.6) && thrown.left.length === 0,
+    JSON.stringify(thrown),
   );
   // piles on the wall: let a card go right on top of one hanging there, then another
   const pile = await page.evaluate(async () => {
@@ -1390,6 +1592,41 @@ async function media(browser) {
     'closing a card leaves the web with no note in focus (it does not jump to another one); unfocus clears it',
     focus.afterClose === null && focus.afterUnfocus === null,
     JSON.stringify(focus),
+  );
+  // pictures and PDFs stack like note cards: a kept panel, and the next file opening touching it
+  const vstack = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    // a clear space first (cards and panels from before would be stacked onto too)
+    for (const c of [...app.cards]) app.closeCard(c);
+    for (const v of [...app.viewers]) app.onViewer('close', v);
+    await wait(200);
+    app.openFile('images/sleep-cycle.png');
+    await wait(300);
+    const first = app.viewer;
+    first.mesh.position.x += 0.1; // moved a little and let go: kept there
+    app.moved.add(first);
+    app.placeCard(first);
+    app.openFile('Spacing and sleep.pdf');
+    await wait(500);
+    const second = app.viewer;
+    const deck = app.decks.of(second);
+    const out = {
+      two: first !== second && first.mesh.visible && second.mesh.visible,
+      deck: deck ? deck.cards.map((v) => v.model?.path) : null,
+      bar: !!app.deckBars.find((b) => b.deck === deck)?.bar.target,
+    };
+    app.onViewer('close', second);
+    app.onViewer('close', first);
+    await wait(200);
+    out.closed = app.viewers.filter((v) => v.mesh.visible).length;
+    out.spare = app.viewers.length;
+    return out;
+  });
+  check(
+    'a picture or PDF panel opened touching one already out goes onto it: a deck with its bar (several can be open)',
+    vstack.two && vstack.deck?.join() === 'Spacing and sleep.pdf,images/sleep-cycle.png' && vstack.bar && vstack.closed === 0 && vstack.spare === 1,
+    JSON.stringify(vstack),
   );
   // while a PDF loads, its panel plays an animation (repainted frame after frame), not a still word
   const anim = await page.evaluate(async () => {

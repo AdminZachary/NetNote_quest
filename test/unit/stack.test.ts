@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from '@iwsdk/core';
-import { Decks, easeOutQuint, flipPath, pileStackSlot, onTopOf, openSnap, SNAP_GAP, snapTo, spreadSlot, stackSlot, toLocal } from '../../src/xr/cards/stack';
+import { Decks, easeOutQuint, flipPath, pileStackSlot, onTopOf, openSnap, snapTo, spreadSlot, stackSlot, toLocal } from '../../src/xr/cards/stack';
 
 const W = 0.7;
 const H = 0.875;
@@ -8,26 +8,25 @@ const H = 0.875;
 const other = { p: new Vector3(0, 1.4, -1), q: new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), 0.3) };
 const at = (x: number, y: number, z = 0) => new Vector3(x, y, z).applyQuaternion(other.q).add(other.p);
 
-describe('snapping cards together', () => {
-  it('a card let go right over another goes on top of it', () => {
-    expect(snapTo(at(0.05, -0.04, 0.05), W, H, other, W, H)?.kind).toBe('stack');
-  });
-  it('an edge near an edge snaps edge to edge, level and in the same plane', () => {
-    const s = snapTo(at(W + 0.05, 0.03, 0.1), W, H, other, W, H)!;
-    expect(s.kind).toBe('right');
-    const l = toLocal(other, s.pose.p);
-    expect(l.x).toBeCloseTo(W + SNAP_GAP);
-    expect(l.y).toBeCloseTo(0);
-    expect(l.z).toBeCloseTo(0);
+describe('stacking cards that touch', () => {
+  it('a card let go over another goes on top of it, in its pose', () => {
+    const s = snapTo(at(0.05, -0.04, 0.05), W, H, other, W, H)!;
+    expect(s.kind).toBe('stack');
+    expect(s.pose.p.distanceTo(other.p)).toBeCloseTo(0);
     expect(s.pose.q.angleTo(other.q)).toBeCloseTo(0);
-    expect(snapTo(at(-W - 0.02, 0, 0), W, H, other, W, H)?.kind).toBe('left');
-    expect(snapTo(at(0, -H - 0.04, 0), W, H, other, W, H)?.kind).toBe('below');
   });
-  it('overlapping a little still snaps beside it', () => {
-    expect(snapTo(at(W - 0.15, 0, 0), W, H, other, W, H)?.kind).toBe('right');
+  it('touching at all stacks: a corner overlapping, or an edge just meeting its edge', () => {
+    expect(snapTo(at(W * 0.72, H * 0.7, 0.02), W, H, other, W, H)?.kind).toBe('stack');
+    expect(snapTo(at(W + 0.02, 0, 0), W, H, other, W, H)?.kind).toBe('stack');
+    expect(snapTo(at(0, -H - 0.02, 0), W, H, other, W, H)?.kind).toBe('stack');
   });
-  it('far away, or far out of its plane, nothing happens', () => {
-    expect(snapTo(at(W + 0.3, 0, 0), W, H, other, W, H)).toBeNull();
+  it('in front of it or behind it, outlines overlapping, close but not touching: still stacks', () => {
+    expect(snapTo(at(0.1, 0.05, 0.3), W, H, other, W, H)?.kind).toBe('stack');
+    expect(snapTo(at(-0.1, 0, -0.3), W, H, other, W, H)?.kind).toBe('stack');
+  });
+  it('beside it with a gap, or far in front, nothing happens', () => {
+    expect(snapTo(at(W + 0.08, 0, 0), W, H, other, W, H)).toBeNull();
+    expect(snapTo(at(W * 2, H * 2, 0), W, H, other, W, H)).toBeNull();
     expect(snapTo(at(0, 0, 0.5), W, H, other, W, H)).toBeNull();
   });
 });
@@ -85,21 +84,6 @@ describe('a deck of cards', () => {
     expect(onTopOf({ az: -60, h: 0 }, { az: -61, h: 0.05 }, cw, ch, r)).toBe(true);
     expect(onTopOf({ az: -60, h: 0 }, { az: -80, h: 0 }, cw, ch, r)).toBe(false);
   });
-  it('cards that touch at all snap: a corner overlapping goes edge to edge the shorter way', () => {
-    // overlapping its top-right corner, mostly to the right: pushed out to the right edge
-    const s1 = snapTo(at(W * 0.72, H * 0.7, 0.02), W, H, other, W, H);
-    expect(s1?.kind).toBe('right');
-    const l1 = toLocal(other, s1!.pose.p);
-    expect(l1.x).toBeCloseTo(W + SNAP_GAP);
-    expect(Math.abs(l1.y)).toBeLessThan(H); // still sharing part of the edge
-    // half over its top edge: above it
-    const s2 = snapTo(at(W * 0.4, H * 0.6, 0.02), W, H, other, W, H);
-    expect(s2?.kind).toBe('above');
-    // just touching corner to corner, a little apart: still drawn in
-    expect(snapTo(at(W + 0.03, H + 0.03, 0), W, H, other, W, H)).not.toBeNull();
-    // clearly apart: nothing
-    expect(snapTo(at(W * 2, H * 2, 0), W, H, other, W, H)).toBeNull();
-  });
   it('keeps the order: put on top, bring one to the front, take one out', () => {
     const d = new Decks<string>();
     d.put('b', 'a', other);
@@ -116,19 +100,8 @@ describe('a deck of cards', () => {
 
 describe('openSnap', () => {
   const other = { p: new Vector3(0, 1.4, -1), q: new Quaternion() };
-  it('puts a card opened right over another beside it, never into a deck', () => {
-    const s = openSnap(new Vector3(0.02, 1.41, -0.98), 0.7, 0.875, other, 0.7, 0.875);
-    expect(s?.kind).toBe('right');
-    expect(s!.pose.p.x).toBeCloseTo(0.7 + 0.014, 5);
-    expect(s!.pose.p.y).toBeCloseTo(1.4, 5);
-  });
-  it('goes to the side it leans to', () => {
-    expect(openSnap(new Vector3(-0.05, 1.4, -1), 0.7, 0.875, other, 0.7, 0.875)?.kind).toBe('left');
-  });
-  it('draws a card touching an edge to that edge', () => {
-    const s = openSnap(new Vector3(0.74, 1.45, -1), 0.7, 0.875, other, 0.7, 0.875);
-    expect(s?.kind).toBe('right');
-    expect(s!.pose.p.y).toBeCloseTo(1.4, 5);
+  it('a card opened touching another goes onto it', () => {
+    expect(openSnap(new Vector3(0.3, 1.45, -0.98), 0.7, 0.875, other, 0.7, 0.875)?.kind).toBe('stack');
   });
   it('leaves a card that touches nothing where it is', () => {
     expect(openSnap(new Vector3(2, 1.4, -1), 0.7, 0.875, other, 0.7, 0.875)).toBeNull();

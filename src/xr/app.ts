@@ -29,7 +29,7 @@ import {
   Vector3,
   VisibilityState,
   type Entity,
-  type Object3D,
+  Object3D,
   type World,
   outlineMaterial,
 } from '@iwsdk/core';
@@ -92,9 +92,9 @@ import {
   SHARP_TOP,
   SNAP_SECONDS,
   snapTo,
-  openSnap,
   spreadSlot,
   stackSlot,
+  toLocal,
   type CardPose,
   type Snap,
 } from './cards/stack';
@@ -104,7 +104,6 @@ import { InsightsPanel } from './ui/insights-panel';
 import { FIST_JOINTS, isFist } from './interaction/fist';
 import { CLAP_NEAR, CLAP_NEAR_PADS, ClapCounter } from './interaction/clap';
 import { FLICK_JOINTS, FlickDetector } from './interaction/flick';
-import { handShape, SQUASH_JOINTS, SquashDetector, type HandShape } from './interaction/squash';
 import { Shatter } from './motion/shatter';
 import { BootSequence, revealAt } from './motion/boot';
 import { findTable, findWall, type PlaneInfo, type TableSpot, type WallFit } from './mr/surfaces';
@@ -132,6 +131,8 @@ import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
 import { countAt, nextTourStop, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
 
 type Pos = { x: number; y: number; z: number };
+/** A panel that can stand in the air and stack into a deck: a note card, or a picture or PDF. */
+type Panel = NoteCard | FileViewer;
 
 interface ConnectDrag {
   pointerId: number;
@@ -160,6 +161,10 @@ interface PanelDrag {
 
 /** Toss a card faster than this (sideways or away, m/s) as you let go and it goes back into its star. */
 export const TOSS_SPEED = 1.3;
+/** a hand opening this fast (m/s) while holding a stack throws it away */
+export const THROW_SPEED = 1.0;
+/** a thrown stack is crushed into a ball of light in this long (ms), then it bursts */
+const CRUSH_MS = 300;
 
 type WriteMode =
   | { kind: 'new' }
@@ -224,7 +229,9 @@ export class NetNoteApp {
   readonly composer = new Composer();
   readonly search = new SearchPanel();
   /** a picture or a PDF, on its own panel */
-  readonly viewer = new FileViewer(ERGO.cardWidth);
+  /** the picture / PDF panel the next file opens in (the others stay where they were put, or in decks) */
+  viewer = new FileViewer(ERGO.cardWidth);
+  readonly viewers: FileViewer[] = [this.viewer];
   /** pictures and PDFs from the library, loaded on first use */
   readonly media: Media;
   readonly cards: NoteCard[] = [];
@@ -242,7 +249,7 @@ export class NetNoteApp {
   readonly companion = new Companion();
   readonly brain: CompanionBrain;
   /** card motion: where each shelf card is gliding to, when it appeared, when its note changed */
-  private motion = new Map<NoteCard, { goal: Vector3; born: number; swap: number; face?: Vector3; faceQ?: Quaternion }>();
+  private motion = new Map<NoteCard, { goal: Vector3; born: number; swap: number; face?: Vector3 }>();
   /**
    * Where you were and which way you faced when you last opened a note in the headset: the reading
    * card comes out to the right of THAT view (not of where you stood at the start), a little below
@@ -272,9 +279,6 @@ export class NetNoteApp {
   }
   private readonly flickers = { left: new FlickDetector(), right: new FlickDetector() };
   /** both hands pressing a stack of cards flat */
-  readonly squasher = new SquashDetector();
-  /** the hands' shapes this frame (read once, for the squash and to keep it from counting as a clap) */
-  private shapes: { left: HandShape | null; right: HandShape | null } = { left: null, right: null };
   /** panels flicked away break into light */
   readonly shatter = new Shatter();
   /** waking the room up */
@@ -360,17 +364,17 @@ export class NetNoteApp {
   private catcher: Mesh;
   private writeMode: WriteMode | null = null;
   private pinned = new Set<string>();
-  private moved = new Set<NoteCard>();
+  private moved = new Set<Panel>();
   /** cards stacked into decks (front first) */
-  readonly decks = new Decks<NoteCard>();
+  readonly decks = new Decks<Panel>();
   /** cards gliding into place: snapping edge to edge or onto a deck, or drawn out to a deck's front */
-  private cardTween = new Map<NoteCard, { kind: 'snap' | 'flip'; t0: number; from: Vector3; fromQ: Quaternion; fromScale: number; to: CardPose }>();
+  private cardTween = new Map<Panel, { kind: 'snap' | 'flip'; t0: number; from: Vector3; fromQ: Quaternion; fromScale: number; to: CardPose }>();
   /** a card behind in a deck that a pointer went down on (it comes to the front when let go) */
-  private deckPick: { pointerId: number; card: NoteCard } | null = null;
+  private deckPick: { pointerId: number; card: Panel } | null = null;
   /** the card brought to the front just now, and when (its buttons wait a moment: the same tap) */
-  private fronted: { card: NoteCard; at: number } | null = null;
+  private fronted: { card: Panel; at: number } | null = null;
   /** what the carried card would snap to if let go now (for the sound when it first catches) */
-  private snapHint: NoteCard | null = null;
+  private snapHint: Panel | null = null;
   private tour = { clap: false, read: false, move: false, connect: false, wall: false, insights: false, menu: false };
   private tourFinishedAt = 0;
   private immersive = false;
@@ -550,6 +554,15 @@ export class NetNoteApp {
     this.register(this.editor.mesh, false);
     this.editor.mesh.visible = false;
     this.editor.onAction = (id, data) => this.onEditor(id, data);
+    // a pinch dragged across the text selects it (typing or ⌫ then replaces it)
+    this.editor.onSelectDrag = (from, to, done) => {
+      if (this.writeMode?.kind !== 'edit') return;
+      const a = this.editor.caretAtPoint(from);
+      const b = this.editor.caretAtPoint(to);
+      if (a === null || b === null) return;
+      this.input.select(a, b);
+      if (done) this.input.showKeyboard();
+    };
     this.tools.mesh.visible = false;
     this.tools.onAction = (id) => this.onTool(id as ToolAction);
     this.register(this.companion.group, false);
@@ -587,7 +600,7 @@ export class NetNoteApp {
     this.composer.mesh.visible = false;
     this.search.mesh.visible = false;
     this.viewer.mesh.visible = false;
-    this.viewer.onAction = (id) => this.onViewer(id);
+    this.viewer.onAction = (id, _data, s) => this.onViewer(id, s as FileViewer);
     this.hint.mesh.visible = false;
 
     this.readFovDesktop();
@@ -655,7 +668,7 @@ export class NetNoteApp {
     this.lastVersion = vault.version;
     if (full) {
       this.media.clear();
-      this.viewer.mesh.visible = false;
+      for (const v of [...this.viewers]) this.closeViewer(v, true);
     }
     const g = vault.graph();
     let insights = null;
@@ -810,14 +823,17 @@ export class NetNoteApp {
     this.graph.update(this.world.camera, dt);
     this.followLazily(eye, quat);
     this.animateCards(dt, reduced);
+    this.settleOpenTouch();
     this.updateDecks(dt, reduced);
+    this.updateCrushes();
+    this.updateDeckBars(dt);
     this.materializer.update();
     this.shatter.update();
     // loading pictures and PDFs animate: repaint what shows them, ~30 times a second
     if (performance.now() - this.loaderAt > 33) {
       this.loaderAt = performance.now();
       for (const c of this.cards) if (c.mediaLoading && c.mesh.visible) c.invalidate();
-      if (this.viewer.loading && this.viewer.mesh.visible) this.viewer.invalidate();
+      for (const v of this.viewers) if (v.loading && v.mesh.visible) v.invalidate();
     }
     for (const s of [
       this.dock,
@@ -827,7 +843,7 @@ export class NetNoteApp {
       this.search,
       this.insightsPanel,
       this.wallBar,
-      this.viewer,
+      ...this.viewers,
       ...this.cards,
       ...this.tags,
       ...this.pileChips,
@@ -1176,10 +1192,16 @@ export class NetNoteApp {
   openFile(path: string): void {
     const a = this.library.vault?.attachments.get(path);
     if (!a) return;
+    // the panel kept somewhere (moved, or in a deck) stays: this file opens in a new one
+    let viewer = this.viewer;
+    if (this.moved.has(viewer) || this.decks.of(viewer) || this.crushed.has(viewer)) {
+      viewer = this.makeViewer();
+      this.viewer = viewer;
+    }
     const m: ViewerModel = { path, name: a.name, kind: a.kind, page: 1, pages: 0, image: null };
-    this.viewer.set(m);
-    this.showViewerPage(m);
-    const v = this.viewer.mesh;
+    viewer.set(m);
+    this.showViewerPage(m, viewer);
+    const v = viewer.mesh;
     if (!v.visible) {
       const head = this.headPose();
       const yaw = yawOf(head.quat);
@@ -1189,25 +1211,56 @@ export class NetNoteApp {
       faceTowards(v, head.pos);
       v.scale.setScalar(1);
       v.material.opacity = 1;
+      v.visible = true;
+      // opening touching a panel already out there: it goes onto it
+      const touch = this.findSnap(viewer, v.position);
+      if (touch) this.stackOnto(viewer, touch.other);
     }
     v.visible = true;
     this.sound.play('open', v.position, this.world.session);
   }
 
-  /** Load what the viewer shows: the picture, or the PDF page it is on. */
-  private showViewerPage(m: ViewerModel): void {
+  /** A further picture / PDF panel (the first one is made with the app). */
+  private makeViewer(): FileViewer {
+    const v = new FileViewer(ERGO.cardWidth);
+    this.register(v.mesh, false);
+    this.bindPanelDrag(v);
+    v.mesh.visible = false;
+    v.onAction = (id, _data, s) => this.onViewer(id, s as FileViewer);
+    this.viewers.push(v);
+    return v;
+  }
+
+  /** Close a picture / PDF panel (`quiet`: no sound). The spare one is only hidden, the others go. */
+  private closeViewer(v: FileViewer, quiet = false): void {
+    if (!quiet && v.mesh.visible) this.sound.play('close', v.mesh.position, null);
+    this.decks.remove(v);
+    this.cardTween.delete(v);
+    this.moved.delete(v);
+    this.crushed.delete(v);
+    if (v === this.viewer) {
+      v.mesh.visible = false;
+      v.mesh.scale.setScalar(1);
+      return;
+    }
+    this.viewers.splice(this.viewers.indexOf(v), 1);
+    this.retire(v);
+  }
+
+  /** Load what a viewer shows: the picture, or the PDF page it is on. */
+  private showViewerPage(m: ViewerModel, viewer: FileViewer): void {
     if (m.kind === 'image') {
       const info = this.media.get(m.path, 'image');
       const done = (): void => {
-        if (this.viewer.model !== m) return;
+        if (viewer.model !== m) return;
         m.image = info.image;
         m.failed = info.failed;
-        this.viewer.invalidate();
+        viewer.invalidate();
       };
       if (info.image || info.failed) done();
       else {
         const wait = setInterval(() => {
-          if (info.image || info.failed || this.viewer.model !== m) {
+          if (info.image || info.failed || viewer.model !== m) {
             clearInterval(wait);
             done();
           }
@@ -1217,42 +1270,43 @@ export class NetNoteApp {
     }
     if (m.kind !== 'pdf') {
       m.failed = true;
-      this.viewer.invalidate();
+      viewer.invalidate();
       return;
     }
     const page = m.page;
     void this.media.doc(m.path).then((doc) => {
-      if (this.viewer.model !== m) return;
+      if (viewer.model !== m) return;
       m.pages = doc?.numPages ?? 0;
       if (!doc) m.failed = true;
-      this.viewer.invalidate();
+      viewer.invalidate();
     });
     m.turning = true;
-    this.viewer.invalidate();
+    viewer.invalidate();
     void this.media.page(m.path, page).then((c) => {
-      if (this.viewer.model !== m || m.page !== page) return;
+      if (viewer.model !== m || m.page !== page) return;
       m.image = c;
       m.failed = !c;
       m.turning = false;
-      this.viewer.invalidate();
+      viewer.invalidate();
     });
   }
 
   private loaderAt = 0;
 
-  onViewer(id: string): void {
-    const m = this.viewer.model;
+  onViewer(id: string, v: FileViewer = this.viewer): void {
+    const m = v.model;
     if (!m) return;
+    // a panel behind in a deck only comes to the front
+    if (this.decks.isBehind(v)) return;
     if (id === 'close') {
-      this.viewer.mesh.visible = false;
-      this.sound.play('close', this.viewer.mesh.position, null);
+      this.closeViewer(v);
       return;
     }
     const to = id === 'next' ? m.page + 1 : id === 'prev' ? m.page - 1 : m.page;
     if (m.kind !== 'pdf' || to < 1 || (m.pages && to > m.pages) || to === m.page) return;
     m.page = to;
-    this.showViewerPage(m);
-    this.sound.play('select', this.viewer.mesh.position, null);
+    this.showViewerPage(m, v);
+    this.sound.play('select', v.mesh.position, null);
   }
 
   /** Show `path` in the active card (or in `card` when refreshing a pinned one). */
@@ -1385,51 +1439,34 @@ export class NetNoteApp {
       if (this.moved.has(c)) continue;
       // the reading card to the right of your view when you opened it; kept ones fan out from home
       const from = c === active[0] ? readAt : this.home;
-      let p = shelfPoint(from, az, -s.drop, s.radius);
-      // the card you open touching a card already out there: drawn edge to edge to it
-      let faceQ: Quaternion | undefined;
+      const p = shelfPoint(from, az, -s.drop, s.radius);
+      // the card you open touching a panel already out there: once it has come out, it goes onto it
       if (c === active[0]) {
-        const touch = this.openSnapFor(c, p);
-        if (touch) {
-          p = touch.pose.p;
-          faceQ = touch.pose.q;
-          if (this.activeSnap?.other !== touch.other || this.activeSnap.kind !== touch.kind) this.sound.play('link', p, this.world.session);
-        }
-        this.activeSnap = touch ? { other: touch.other, kind: touch.kind } : null;
+        const touch = this.findSnap(c, p);
+        this.openTouch = touch ? { card: c, other: touch.other, t: performance.now() } : null;
       }
       const m = this.motion.get(c);
       m?.goal.copy(p);
-      if (m) {
-        m.face = from.position.clone();
-        m.faceQ = faceQ;
-      }
+      if (m) m.face = from.position.clone();
       if (snap || !c.mesh.userData.placed) {
         c.mesh.position.copy(p);
         c.mesh.userData.placed = true;
-        if (faceQ) c.mesh.quaternion.copy(faceQ);
-        else faceTowards(c.mesh, from.position);
-      } else if (!m) faceTowards(c.mesh, from.position);
+      }
+      faceTowards(c.mesh, from.position);
     }
   }
 
-  /** the card you are reading and what it was drawn to when it opened (tests) */
-  activeSnap: { other: NoteCard; kind: Snap['kind'] } | null = null;
+  /** the card just opened touches a panel already out: it goes onto it once it has come out */
+  private openTouch: { card: NoteCard; other: Panel; t: number } | null = null;
+  /** what the last card stacked went onto (tests) */
+  activeSnap: { other: Panel; kind: Snap['kind'] } | null = null;
 
-  /** What the card opening at `p` touches among the cards already out (it is drawn to the nearest). */
-  private openSnapFor(card: NoteCard, p: Vector3): (Snap & { other: NoteCard }) | null {
-    let best: (Snap & { other: NoteCard }) | null = null;
-    let bestD = Infinity;
-    for (const o of this.cards) {
-      if (o === card || !o.mesh.visible || this.onWall.has(o) || this.decks.isBehind(o) || this.cardTween.get(o)?.kind === 'flip') continue;
-      const pose = this.poseOf(o);
-      const snap = openSnap(p, card.widthM, card.heightM, pose, o.widthM, o.heightM);
-      const dist = pose.p.distanceTo(p);
-      if (snap && dist < bestD) {
-        best = { ...snap, other: o };
-        bestD = dist;
-      }
-    }
-    return best;
+  private settleOpenTouch(): void {
+    const o = this.openTouch;
+    if (!o || o.card.arriving || performance.now() - o.t < 250) return;
+    this.openTouch = null;
+    if (!this.cards.includes(o.card) || this.moved.has(o.card) || !o.other.mesh.visible || this.decks.of(o.card)) return;
+    this.stackOnto(o.card, o.other);
   }
 
   private onCard(card: NoteCard, id: string, data: string | undefined): void {
@@ -1519,7 +1556,7 @@ export class NetNoteApp {
     const m = s.mesh as unknown as { addEventListener(t: string, f: (e: XRPointerEvent) => void): void };
     m.addEventListener('pointerdown', (e) => {
       // a card behind in a deck: only its top strip shows, and picking it brings it to the front
-      if (s instanceof NoteCard && this.decks.isBehind(s)) {
+      if ((s instanceof NoteCard || s instanceof FileViewer) && this.decks.isBehind(s)) {
         this.deckPick = { pointerId: e.pointerId, card: s };
         return;
       }
@@ -1531,11 +1568,11 @@ export class NetNoteApp {
       // the top strip is the handle (taller on the wall, where cards hang at half size)
       if (!e.uv || e.uv.y < (s instanceof NoteCard && this.onWall.has(s) ? 0.8 : 0.9)) return;
       // taking the front card of a deck takes it off the deck (and a card of a spread pile, off the pile)
-      if (s instanceof NoteCard) {
+      if (s instanceof NoteCard || s instanceof FileViewer) {
         this.decks.remove(s);
         this.cardTween.delete(s);
-        this.wallPiles.remove(s);
       }
+      if (s instanceof NoteCard) this.wallPiles.remove(s);
       const origin = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
       this.panelDrag = {
         pointerId: e.pointerId,
@@ -1573,6 +1610,11 @@ export class NetNoteApp {
             this.sound.play('whoosh', s.mesh.position, this.world.session);
             this.closeCard(s);
           } else this.dropCard(s);
+        } else if (s instanceof FileViewer) {
+          if (this.isToss(d)) {
+            this.sound.play('whoosh', s.mesh.position, this.world.session);
+            this.closeViewer(s);
+          } else this.placeCard(s);
         }
       }
     });
@@ -1597,12 +1639,13 @@ export class NetNoteApp {
     if (!e) return;
     const origin = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
     const target = origin.clone().addScaledVector(dirOf(e), d.distance);
-    if (target.distanceTo(d.surface.mesh.position) > 0.01 && d.surface instanceof NoteCard) this.moved.add(d.surface);
+    const panel = d.surface instanceof NoteCard || d.surface instanceof FileViewer ? d.surface : null;
+    if (target.distanceTo(d.surface.mesh.position) > 0.01 && panel) this.moved.add(panel);
     d.surface.mesh.position.lerp(target, 0.5);
     faceTowards(d.surface.mesh, this.headPose().pos);
     // near another card it is drawn towards where it would snap, turning to lie in its plane
-    if (d.surface instanceof NoteCard && !this.wallGeo.inZone(this.locateOnWall(target))) {
-      const snap = this.findSnap(d.surface, target);
+    if (panel && (panel instanceof FileViewer || !this.wallGeo.inZone(this.locateOnWall(target)))) {
+      const snap = this.findSnap(panel, target);
       if (snap) {
         d.surface.mesh.position.lerp(snap.pose.p, 0.35);
         d.surface.mesh.quaternion.slerp(snap.pose.q, 0.6);
@@ -1741,6 +1784,7 @@ export class NetNoteApp {
         index: mode.index,
         text: this.input.text,
         caret: this.input.caret,
+        sel: this.input.selection,
         keyboardOpen: this.input.typing,
         dirty: mode.dirty,
       });
@@ -1783,6 +1827,9 @@ export class NetNoteApp {
     }
   }
 
+  /** the last pinches on the text (a double pinch selects a word, a triple its sentence) */
+  private textTap: { t: number; at: number; n: number } | null = null;
+
   private placeCaret(at: number | null): void {
     if (at !== null) this.input.setCaret(at);
     this.input.showKeyboard();
@@ -1797,8 +1844,27 @@ export class NetNoteApp {
       this.input.setText(mode.blocks[mode.index]!);
     };
     switch (id) {
-      case 'type':
-        this.placeCaret(this.editor.caretAtPoint(this.editor.lastPoint));
+      case 'type': {
+        // one pinch puts the cursor; a second on the same spot selects the word, a third its sentence
+        const at = this.editor.caretAtPoint(this.editor.lastPoint);
+        const now = performance.now();
+        const tap = this.textTap;
+        const again = tap && at !== null && now - tap.t < 500 && Math.abs(tap.at - at) <= 2;
+        this.textTap = at === null ? null : { t: now, at, n: again ? tap.n + 1 : 1 };
+        if (again && tap.n === 1) {
+          this.input.selectWord(tap.at);
+          this.input.showKeyboard();
+        } else if (again && tap.n >= 2) {
+          this.input.selectSentence(tap.at);
+          this.input.showKeyboard();
+        } else this.placeCaret(at);
+        break;
+      }
+      case 'sentence':
+        this.input.selectSentence();
+        break;
+      case 'all':
+        this.input.selectAll();
         break;
       case 'block':
         choose(Number(data));
@@ -2068,18 +2134,20 @@ export class NetNoteApp {
   // ---------- cards in the air: snapping edge to edge, decks, bring to front ----------
 
   /** The pose of a card (or, for the front of a deck, of the deck). */
-  private poseOf(c: NoteCard): CardPose {
+  private poseOf(c: Panel): CardPose {
     const d = this.decks.of(c);
     if (d && d.cards[0] === c) return d.base;
     return { p: c.mesh.position.clone(), q: c.mesh.quaternion.clone() };
   }
 
   /** What a card at `p` would snap to among the other cards in the air (the nearest that takes it). */
-  private findSnap(card: NoteCard, p: Vector3): (Snap & { other: NoteCard }) | null {
-    let best: (Snap & { other: NoteCard }) | null = null;
+  private findSnap(card: Panel, p: Vector3): (Snap & { other: Panel }) | null {
+    let best: (Snap & { other: Panel }) | null = null;
     let bestD = Infinity;
-    for (const o of this.cards) {
-      if (o === card || !o.mesh.visible || this.onWall.has(o) || this.decks.isBehind(o) || this.cardTween.get(o)?.kind === 'flip') continue;
+    for (const o of this.airPanels()) {
+      if (o === card || this.decks.isBehind(o) || this.cardTween.get(o)?.kind === 'flip' || this.crushed.has(o)) continue;
+      // a panel in a deck: the deck is where its front card stands
+      if (this.decks.of(card) && this.decks.of(card) === this.decks.of(o)) continue;
       const pose = this.poseOf(o);
       const snap = snapTo(p, card.widthM, card.heightM, pose, o.widthM, o.heightM);
       const dist = pose.p.distanceTo(p);
@@ -2091,47 +2159,63 @@ export class NetNoteApp {
     return best;
   }
 
+  /** Every panel standing in the air (note cards not on the wall, pictures and PDFs). */
+  private airPanels(): Panel[] {
+    const out: Panel[] = this.cards.filter((c) => c.mesh.visible && !this.onWall.has(c));
+    for (const v of this.viewers) if (v.mesh.visible) out.push(v);
+    return out;
+  }
+
   /**
-   * A card let go in the air: it stays there (so you can keep several open), drawn edge to edge to a
-   * card it was let go next to, or onto a deck when let go right over a card.
+   * A panel let go in the air: it stays there (so you can keep several open); touching another one
+   * (or in front of or behind it and close), it goes on top of it, as a deck.
    */
-  private placeCard(card: NoteCard): void {
+  private placeCard(card: Panel): void {
     this.snapHint = null;
+    // (taken off any deck it was on: where it is let go decides)
+    this.decks.remove(card);
+    this.cardTween.delete(card);
     const snap = this.findSnap(card, card.mesh.position);
-    // a tap on the handle that did not move it leaves it as it was
-    if (!snap && !this.moved.has(card)) {
-      card.mesh.scale.setScalar(1);
+    if (snap) {
+      this.stackOnto(card, snap.other);
       return;
     }
-    if (snap?.kind === 'stack') this.decks.put(card, snap.other, this.poseOf(snap.other));
-    else this.decks.remove(card);
-    if (snap) {
-      this.cardTween.set(card, {
-        kind: 'snap',
-        t0: performance.now(),
-        from: card.mesh.position.clone(),
-        fromQ: card.mesh.quaternion.clone(),
-        fromScale: card.mesh.scale.x,
-        to: snap.pose,
-      });
-      this.sound.play(snap.kind === 'stack' ? 'pin' : 'link', snap.pose.p, this.world.session);
-      if (snap.kind === 'stack') this.graph.setSelected(card.path);
-    } else card.mesh.scale.setScalar(1);
-    // kept where it is: opening another note brings out a new card
-    this.moved.add(card);
-    if (card.path && !this.pinned.has(card.path)) {
-      this.pinned.add(card.path);
-      this.showCard(card.path, card);
-    }
-    if (snap && !this.pinned.has(snap.other.path ?? '') && snap.other.path) {
-      this.pinned.add(snap.other.path);
-      this.moved.add(snap.other);
-      this.showCard(snap.other.path, snap.other);
+    // a tap on the handle that did not move it leaves it as it was
+    card.mesh.scale.setScalar(1);
+    if (!this.moved.has(card)) return;
+    this.keep(card);
+  }
+
+  /** Kept where it is: opening another note (or file) brings out a new panel. */
+  private keep(p: Panel): void {
+    this.moved.add(p);
+    if (p instanceof NoteCard && p.path && !this.pinned.has(p.path)) {
+      this.pinned.add(p.path);
+      this.showCard(p.path, p);
     }
   }
 
+  /** Put `card` on top of the deck `other` is in (a new deck if none), gliding there. */
+  private stackOnto(card: Panel, other: Panel): void {
+    const base = this.poseOf(other);
+    this.decks.put(card, other, base);
+    this.cardTween.set(card, {
+      kind: 'snap',
+      t0: performance.now(),
+      from: card.mesh.position.clone(),
+      fromQ: card.mesh.quaternion.clone(),
+      fromScale: card.mesh.scale.x,
+      to: base,
+    });
+    this.sound.play('pin', base.p, this.world.session);
+    if (card instanceof NoteCard) this.graph.setSelected(card.path);
+    this.activeSnap = { other, kind: 'stack' };
+    this.keep(card);
+    this.keep(other);
+  }
+
   /** A card behind in a deck glides forward into the front place; the one in front settles back. */
-  bringToFront(card: NoteCard): void {
+  bringToFront(card: Panel): void {
     if (!this.decks.front(card)) return;
     this.cardTween.set(card, {
       kind: 'flip',
@@ -2143,7 +2227,7 @@ export class NetNoteApp {
     });
     this.fronted = { card, at: performance.now() };
     this.sound.play('whoosh', card.mesh.position, this.world.session);
-    if (card.path) this.graph.setSelected(card.path);
+    if (card instanceof NoteCard && card.path) this.graph.setSelected(card.path);
   }
 
   /** Decks keep their order (the ones behind glide back into their slots), and tweens play out. */
@@ -2152,6 +2236,7 @@ export class NetNoteApp {
     // the cards behind in a deck are blurred (only their title strip stays sharp); the one coming
     // forward clears at once
     for (const c of this.cards) c.setBlurred((this.decks.isBehind(c) && this.cardTween.get(c)?.kind !== 'flip') || this.behindInPile(c), SHARP_TOP);
+    for (const v of this.viewers) v.setBlurred(this.decks.isBehind(v) && this.cardTween.get(v)?.kind !== 'flip', SHARP_TOP);
     const k = reduced ? 1 : follow(MOTION.glide * 1.6, dt);
     for (const d of this.decks.decks) {
       d.cards.forEach((c, i) => {
@@ -2192,6 +2277,89 @@ export class NetNoteApp {
           c.mesh.scale.setScalar(1);
         }
       }
+    }
+  }
+
+  // ---------- the bar under a deck: drag it and the whole deck comes along ----------
+
+  /** one bar per deck of two or more panels (kept and reused, hidden when not needed) */
+  readonly deckBars: { bar: WallHandle; deck: { base: CardPose; cards: Panel[] } | null }[] = [];
+  private deckDrag: { pointerId: number; deck: { base: CardPose; cards: Panel[] }; distance: number; offset: Vector3; bar: WallHandle } | null = null;
+
+  private deckBar(i: number): { bar: WallHandle; deck: { base: CardPose; cards: Panel[] } | null } {
+    let it = this.deckBars[i];
+    if (it) return it;
+    const bar = new WallHandle();
+    bar.group.name = 'deck-bar';
+    bar.hit.name = 'deck-bar';
+    this.world.scene.add(bar.group);
+    this.register(bar.group, false);
+    it = { bar, deck: null };
+    this.deckBars.push(it);
+    const entry = it;
+    const g = bar.group as unknown as { addEventListener(t: string, f: (e: XRPointerEvent) => void): void };
+    g.addEventListener('pointerenter', () => (bar.hovered = true));
+    g.addEventListener('pointerleave', () => (bar.hovered = false));
+    g.addEventListener('pointerdown', (e) => {
+      const deck = entry.deck;
+      if (!bar.group.visible || !deck || this.deckDrag) return;
+      e.stopPropagation();
+      const origin = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
+      const hit = new Vector3(e.point.x, e.point.y, e.point.z);
+      this.deckDrag = { pointerId: e.pointerId, deck, distance: origin.distanceTo(hit), offset: deck.base.p.clone().sub(hit), bar };
+      bar.held = true;
+      this.lastPointer.set(e.pointerId, e);
+      bar.hit.setPointerCapture(e.pointerId);
+      this.sound.play('grab', hit, this.world.session);
+    });
+    g.addEventListener('pointermove', (e) => {
+      if (this.deckDrag?.pointerId === e.pointerId) this.lastPointer.set(e.pointerId, e);
+    });
+    g.addEventListener('pointerup', (e) => {
+      if (this.deckDrag?.pointerId !== e.pointerId) return;
+      bar.hit.releasePointerCapture(e.pointerId);
+      bar.held = false;
+      this.deckDrag = null;
+      this.sound.play('release', bar.group.position, null);
+    });
+    return it;
+  }
+
+  /** Bars under decks follow them; a held bar carries its deck along the ray, facing you. */
+  private updateDeckBars(dt: number): void {
+    const dd = this.deckDrag;
+    if (dd) {
+      const e = this.lastPointer.get(dd.pointerId);
+      if (e && this.decks.decks.includes(dd.deck)) {
+        const origin = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
+        const to = origin.addScaledVector(dirOf(e), dd.distance).add(dd.offset);
+        dd.deck.base.p.lerp(to, 0.5);
+        const o = new Object3D();
+        o.position.copy(dd.deck.base.p);
+        faceTowards(o, this.headPose().pos);
+        dd.deck.base.q.slerp(o.quaternion, 0.3);
+      } else if (!this.decks.decks.includes(dd.deck)) {
+        dd.bar.held = false;
+        this.deckDrag = null;
+      }
+    }
+    const decks = this.decks.decks.filter((d) => d.cards.length >= 2 && d.cards.some((c) => c.mesh.visible) && !d.cards.some((c) => this.crushed.has(c)));
+    for (let i = 0; i < Math.max(decks.length, this.deckBars.length); i++) {
+      const d = decks[i];
+      if (!d && !this.deckBars[i]) continue;
+      const it = this.deckBar(i);
+      if (it.deck !== d && this.deckDrag?.bar === it.bar) continue; // keep the one in your hand
+      it.deck = d ?? null;
+      const { bar } = it;
+      if (d) {
+        const front = d.cards[0]!;
+        // under the front panel, a little below its bottom edge, in its plane
+        const down = new Vector3(0, -1, 0).applyQuaternion(d.base.q);
+        bar.group.position.copy(d.base.p).addScaledVector(down, front.heightM / 2 + 0.05);
+        bar.group.quaternion.copy(d.base.q);
+        bar.target = 1;
+      } else bar.target = 0;
+      bar.update(dt);
     }
   }
 
@@ -2761,6 +2929,7 @@ export class NetNoteApp {
     }
     this.updateFists(eye);
     this.updatePinches();
+    this.updateGrab();
     this.updatePull(eye);
     this.updateClap();
     this.updateFlicks();
@@ -2870,12 +3039,8 @@ export class NetNoteApp {
       }
     }
     // a pinch is not a clap (pulling a note's context closed brings the hands together too), and nor
-    // is pressing a stack flat (the hands stacked one above the other, palms up and down)
-    const jl = this.joints('left', [...SQUASH_JOINTS]);
-    const jr = this.joints('right', [...SQUASH_JOINTS]);
-    this.shapes = { left: jl ? handShape(jl) : null, right: jr ? handShape(jr) : null };
-    const squashing = !!this.shapes.left && !!this.shapes.right && SquashDetector.stacked(this.shapes.left, this.shapes.right);
-    const blocked = this.pinches.left.on || this.pinches.right.on || !!this.pull || squashing;
+    // is a hand holding a stack of panels
+    const blocked = this.pinches.left.on || this.pinches.right.on || !!this.pull || !!this.grab;
     const clap = this.clapper.feed(performance.now(), d, near, blocked);
     // asleep, the first clap is heard (a soft tick), so you know to clap once more
     if (clap === 'single' && this.asleep) this.sound.play('select', this.headPose().pos, null);
@@ -2972,37 +3137,163 @@ export class NetNoteApp {
       const f = this.flickers[h].feed(now, this.joints(h, [...FLICK_JOINTS]));
       if (f) this.flickAway(f.at, f.dir);
     }
-    const sq = this.squasher.feed(now, this.shapes.left, this.shapes.right);
-    if (sq) this.squashAway(sq.at, sq.dir);
   }
 
+  // ---------- one hand grabs a stack and throws it away ----------
+
   /**
-   * Both hands pressed together on a stack of cards: the whole stack closes, each card going back into
-   * its star as light (front first, a beat apart). A single card or Find / the insights close too.
-   * Returns what closed (for the tests).
+   * Close a hand into a fist on a panel (or a deck of them) and it is in your hand: it comes along as
+   * you move. Open the hand in a throw and the whole stack is crushed into a ball of light that bursts
+   * and is gone; open it slowly and the stack stays where you put it.
    */
-  squashAway(from: Vector3, dir: Vector3): string[] {
-    const target = this.flickTarget(from, dir);
-    if (!target) return [];
-    const s = target.surface;
-    this.sound.play('whoosh', s.mesh.getWorldPosition(new Vector3()), this.world.session);
-    if (!(s instanceof NoteCard)) {
-      target.close();
-      return [s === this.search ? 'search' : 'insights'];
+  private updateGrab(): void {
+    const now = performance.now();
+    for (const h of ['left', 'right'] as const) {
+      const f = this.fists[h];
+      const was = this.fistWas[h];
+      this.fistWas[h] = f.on;
+      if (!f.on || was || this.grab || this.pull || this.fists[h === 'left' ? 'right' : 'left'].on) continue;
+      const p = this.panelAtHand(f.at);
+      if (!p) continue;
+      const deck = this.decks.of(p);
+      const panels = deck ? [...deck.cards] : [p];
+      const base = deck ? deck.base : { p: p.mesh.position.clone(), q: p.mesh.quaternion.clone() };
+      for (const c of panels) this.cardTween.delete(c);
+      this.grab = { hand: h, panels, deck: deck ?? null, offset: base.p.clone().sub(f.at), trail: [{ t: now, p: f.at.clone() }] };
+      this.sound.play('grab', f.at, this.world.session);
     }
-    const stack = [...(this.decks.of(s)?.cards ?? [s])];
-    const reduced = reduceMotion();
-    stack.forEach((c, i) => {
-      const go = (): void => {
-        if (!this.cards.includes(c)) return;
-        this.closeCard(c);
-        this.layoutCards(false);
-      };
-      // the cards behind are pressed down onto the front one first, then all go
-      if (reduced || i === 0) go();
-      else setTimeout(go, i * 70);
+    const g = this.grab;
+    if (!g) return;
+    const f = this.fists[g.hand];
+    const alive = g.panels.filter((c) => c.mesh.visible);
+    if (!alive.length) {
+      this.grab = null;
+      return;
+    }
+    if (f.on) {
+      g.trail.push({ t: now, p: f.at.clone() });
+      while (g.trail.length > 2 && now - g.trail[1]!.t > 320) g.trail.shift();
+      const to = f.at.clone().add(g.offset);
+      if (g.deck && this.decks.decks.includes(g.deck)) g.deck.base.p.copy(to);
+      else {
+        const c = alive[0]!;
+        c.mesh.position.lerp(to, 0.6);
+        c.mesh.scale.setScalar(c.mesh.scale.x + (0.94 - c.mesh.scale.x) * 0.3); // held: a little pressed
+        this.moved.add(c);
+      }
+      return;
+    }
+    // let go: thrown, or put down
+    this.grab = null;
+    // how fast the hand was going as it let go: the quickest stretch of the last third of a second
+    // (frames may come unevenly; a stretch shorter than 60 ms says little)
+    const last = g.trail[g.trail.length - 1]!;
+    let vel = new Vector3();
+    for (const q of g.trail) {
+      const dt = (last.t - q.t) / 1000;
+      if (dt < 0.06 || dt > 0.4) continue;
+      const v = last.p.clone().sub(q.p).divideScalar(dt);
+      if (v.length() > vel.length()) vel = v;
+    }
+    const eye = this.headPose().pos;
+    const towardsYou = vel.clone().normalize().dot(eye.clone().sub(last.p).normalize()) > 0.6;
+    this.lastLetGo = { speed: vel.length(), towardsYou, n: g.trail.length, trail: g.trail.map((q) => [Math.round(now - q.t), +q.p.x.toFixed(2)]) };
+    if (vel.length() > THROW_SPEED && !towardsYou) this.crush(alive, last.p, vel);
+    else if (!g.deck) {
+      const c = alive[0]!;
+      c.mesh.scale.setScalar(1);
+      this.placeCard(c);
+    } else for (const c of alive) this.keep(c);
+  }
+
+  private grab: {
+    hand: 'left' | 'right';
+    panels: Panel[];
+    deck: { base: CardPose; cards: Panel[] } | null;
+    offset: Vector3;
+    trail: { t: number; p: Vector3 }[];
+  } | null = null;
+  private fistWas = { left: false, right: false };
+  /** how the last held stack was let go (tests) */
+  lastLetGo: { speed: number; towardsYou: boolean; n: number; trail: number[][] } | null = null;
+
+  /** The panel in the air a fist at `at` closes on: within its outline, a hand's breadth off its face. */
+  private panelAtHand(at: Vector3): Panel | null {
+    let best: Panel | null = null;
+    let bestZ = Infinity;
+    for (const c of this.airPanels()) {
+      if (this.crushed.has(c)) continue;
+      const pose = { p: c.mesh.getWorldPosition(new Vector3()), q: c.mesh.getWorldQuaternion(new Quaternion()) };
+      const l = toLocal(pose, at);
+      const s = c.mesh.scale.x;
+      if (Math.abs(l.x) > (c.widthM * s) / 2 + 0.06 || Math.abs(l.y) > (c.heightM * s) / 2 + 0.06 || Math.abs(l.z) > 0.16) continue;
+      if (Math.abs(l.z) < bestZ) {
+        bestZ = Math.abs(l.z);
+        best = c;
+      }
+    }
+    return best;
+  }
+
+  /** panels being crushed into light (they are gone once it bursts) */
+  private readonly crushed = new Set<Panel>();
+  private crushes: { panels: { c: Panel; from: Vector3; scale: number }[]; at: Vector3; vel: Vector3; t0: number }[] = [];
+
+  /**
+   * Throw away `panels`: they shrink together into a small bright ball where the hand let go, carried
+   * a little along the throw, then it bursts into points of light that blow away and fade. Returns
+   * what closed (tests).
+   */
+  crush(panels: Panel[], at: Vector3, vel: Vector3): string[] {
+    const names = panels.map((c) => (c instanceof NoteCard ? (c.path ?? 'card') : (c.model?.path ?? 'file')));
+    for (const c of panels) {
+      this.decks.remove(c);
+      this.cardTween.delete(c);
+      this.crushed.add(c);
+    }
+    this.sound.play('whoosh', at, this.world.session);
+    if (reduceMotion()) {
+      for (const c of panels) this.finishCrush(c, vel, at);
+      return names;
+    }
+    this.crushes.push({
+      panels: panels.map((c) => ({ c, from: c.mesh.position.clone(), scale: c.mesh.scale.x })),
+      at: at.clone(),
+      vel: vel.clone(),
+      t0: performance.now(),
     });
-    return stack.map((c) => c.path ?? 'card');
+    return names;
+  }
+
+  private updateCrushes(): void {
+    const now = performance.now();
+    for (const cr of [...this.crushes]) {
+      const t = Math.min(1, (now - cr.t0) / CRUSH_MS);
+      const k = t * t * (3 - 2 * t);
+      // the ball drifts on along the throw a little while it forms
+      const ball = cr.at.clone().addScaledVector(cr.vel, 0.08 * t);
+      cr.panels.forEach(({ c, from, scale }, i) => {
+        c.mesh.position.copy(from).lerp(ball, k);
+        // pressed flat and narrow, the ones behind a touch later
+        const kk = Math.min(1, k * (1 + i * 0.08));
+        c.mesh.scale.set(scale * (1 - 0.9 * kk), scale * (1 - 0.94 * kk), 1);
+        c.mesh.material.opacity = 1;
+      });
+      if (t < 1) continue;
+      this.crushes.splice(this.crushes.indexOf(cr), 1);
+      for (const { c } of cr.panels) this.finishCrush(c, cr.vel, ball);
+    }
+  }
+
+  private finishCrush(c: Panel, vel: Vector3, at: Vector3): void {
+    if (!reduceMotion() && c.mesh.visible) this.shatter.burst(c.mesh, c.widthM, c.heightM, c.canvas, vel.clone().normalize(), at);
+    // gone at once (a closing card does not also stream back into its star)
+    c.mesh.visible = false;
+    this.crushed.delete(c);
+    if (c instanceof NoteCard) {
+      this.closeCard(c);
+      this.layoutCards(false);
+    } else this.closeViewer(c, true);
   }
 
   /**
@@ -3013,7 +3304,7 @@ export class NetNoteApp {
     const list: { surface: Surface; close: () => void }[] = [];
     for (const c of this.cards) if (!this.onWall.has(c)) list.push({ surface: c, close: () => this.closeCard(c) });
     list.push({ surface: this.search, close: () => this.onSearch('close', undefined) });
-    list.push({ surface: this.viewer, close: () => this.onViewer('close') });
+    for (const v of this.viewers) list.push({ surface: v, close: () => this.closeViewer(v) });
     list.push({ surface: this.insightsPanel, close: () => this.closeInsights() });
     const d = dir.clone().normalize();
     let best: { surface: Surface; close: () => void; hit: Vector3 } | null = null;
@@ -3044,9 +3335,14 @@ export class NetNoteApp {
     let target = this.flickTarget(from, dir);
     if (!target) return null;
     // a stack of cards: the flick takes the one on top first
-    const deck = target.surface instanceof NoteCard ? this.decks.of(target.surface) : undefined;
+    const deck = target.surface instanceof NoteCard || target.surface instanceof FileViewer ? this.decks.of(target.surface) : undefined;
     const top = deck?.cards[0];
-    if (top && top !== target.surface) target = { surface: top, close: () => this.closeCard(top), hit: top.mesh.getWorldPosition(new Vector3()) };
+    if (top && top !== target.surface)
+      target = {
+        surface: top,
+        close: () => (top instanceof NoteCard ? this.closeCard(top) : this.closeViewer(top)),
+        hit: top.mesh.getWorldPosition(new Vector3()),
+      };
     const s = target.surface;
     if (!reduceMotion()) this.shatter.burst(s.mesh, s.widthM * s.mesh.scale.x, s.heightM * s.mesh.scale.y, s.canvas, dir, target.hit);
     this.sound.play('whoosh', s.mesh.getWorldPosition(new Vector3()), this.world.session);
@@ -3097,7 +3393,7 @@ export class NetNoteApp {
   private updatePull(eye: Vector3): void {
     const { left: l, right: r } = this.fists;
     const both = this.immersive && this.graphShown && l.on && r.on;
-    if (!both || this.connect || this.panelDrag || this.manip.active || this.lens.active || this.writing) {
+    if (!both || this.grab || this.connect || this.panelDrag || this.manip.active || this.lens.active || this.writing) {
       if (this.pull) {
         this.pull = null;
         this.sound.play('release', l.at.clone().lerp(r.at, 0.5), null);
@@ -3546,14 +3842,12 @@ export class NetNoteApp {
     const dragging = this.panelDrag?.surface;
     for (const c of this.cards) {
       const m = this.motion.get(c);
-      if (!m || this.onWall.has(c) || c === dragging || this.decks.of(c) || this.cardTween.has(c)) continue;
+      if (!m || this.onWall.has(c) || c === dragging || this.decks.of(c) || this.cardTween.has(c) || this.crushed.has(c) || this.grab?.panels.includes(c))
+        continue;
       if (!this.moved.has(c) && c.mesh.userData.placed) {
         if (reduced) c.mesh.position.copy(m.goal);
         else c.mesh.position.lerp(m.goal, follow(MOTION.glide, dt));
-        if (m.faceQ) {
-          if (reduced) c.mesh.quaternion.copy(m.faceQ);
-          else c.mesh.quaternion.slerp(m.faceQ, follow(MOTION.glide, dt));
-        } else faceTowards(c.mesh, m.face ?? this.home.position);
+        faceTowards(c.mesh, m.face ?? this.home.position);
       }
       const age = (now - m.born) / 1000;
       const arriving = this.materializer.arrivalAge(c.mesh);

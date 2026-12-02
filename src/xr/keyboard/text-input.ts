@@ -18,7 +18,64 @@ export interface TextSessionState {
   text: string;
   /** cursor position in `text` */
   caret: number;
+  /**
+   * the other end of the selection (null: nothing selected). What is typed next replaces the
+   * selected text, and ⌫ removes it (the headset keyboard cannot reach text it did not type itself,
+   * so choosing what to change happens on the panel)
+   */
+  anchor?: number | null;
   keyboardOpen: boolean;
+}
+
+/** The selected range [from, to) of a state, or null. */
+export function selectionOf(s: { caret: number; anchor?: number | null }): [number, number] | null {
+  if (s.anchor === null || s.anchor === undefined || s.anchor === s.caret) return null;
+  return [Math.min(s.anchor, s.caret), Math.max(s.anchor, s.caret)];
+}
+
+/** The word (or run of CJK characters, or of spaces) around index `i` of `text`. */
+export function wordAt(text: string, i: number): [number, number] {
+  const at0 = Math.max(0, Math.min(text.length, i));
+  // the browser's own word breaking (it knows Chinese and Japanese words too)
+  const Seg = (
+    Intl as unknown as {
+      Segmenter?: new (l?: string, o?: { granularity: string }) => { segment(t: string): Iterable<{ segment: string; index: number; isWordLike?: boolean }> };
+    }
+  ).Segmenter;
+  if (Seg) {
+    let before: [number, number] | null = null;
+    for (const g of new Seg(undefined, { granularity: 'word' }).segment(text)) {
+      const r: [number, number] = [g.index, g.index + g.segment.length];
+      if (g.isWordLike && r[0] <= at0 && at0 < r[1]) return r;
+      if (g.isWordLike && r[1] === at0) before = r;
+      if (r[0] > at0) break;
+    }
+    if (before) return before;
+  }
+  const word = /[\p{L}\p{N}_'’-]/u;
+  const at = at0;
+  const ch = (k: number): string => text.charAt(k);
+  // on the boundary after a word: take the word before
+  const k = at < text.length && word.test(ch(at)) ? at : at > 0 && word.test(ch(at - 1)) ? at - 1 : at;
+  if (!word.test(ch(k))) return k < text.length ? [k, k + 1] : [k, k];
+  let a = k;
+  let b = k + 1;
+  while (a > 0 && word.test(ch(a - 1))) a--;
+  while (b < text.length && word.test(ch(b))) b++;
+  return [a, b];
+}
+
+/** The sentence around index `i`: up to and including its end mark (。！？.!? or a line break). */
+export function sentenceAt(text: string, i: number): [number, number] {
+  const end = /[。！？!?.\n]/u;
+  const at = Math.max(0, Math.min(text.length, i));
+  let a = at;
+  while (a > 0 && !end.test(text.charAt(a - 1))) a--;
+  while (a < at && /\s/.test(text.charAt(a))) a++;
+  let b = at;
+  while (b < text.length && !end.test(text.charAt(b))) b++;
+  if (b < text.length && text.charAt(b) !== '\n') b++;
+  return a === b && b < text.length ? [a, b + 1] : [a, b];
 }
 
 export type TextListener = (state: TextSessionState) => void;
@@ -418,7 +475,10 @@ export class TextInput {
       // the field, and a field left EMPTY gets nothing more from it, only key-downs. So the field always
       // holds at least the mark.)
       if (!this.segment || this.env.document.activeElement !== this.field) {
-        this.segment = InsertSegment.at(this.state.text, this.state.caret);
+        const sel = selectionOf(this.state);
+        this.segment = sel
+          ? new InsertSegment(this.state.text.slice(0, sel[0]), this.state.text.slice(sel[1]))
+          : InsertSegment.at(this.state.text, this.state.caret);
         this.buffer = '';
         this.remarkAt = null;
         this.field.value = MARK;
@@ -490,6 +550,7 @@ export class TextInput {
 
   /** Move the cursor (e.g. pinching a spot in the text on the panel). */
   setCaret(i: number): void {
+    this.state.anchor = null;
     this.state.caret = Math.max(0, Math.min(this.state.text.length, i));
     this.log(`cursor put at ${this.state.caret} of ${this.state.text.length}`);
     if (this.segment) this.segment = InsertSegment.at(this.state.text, this.state.caret, this.buffer);
@@ -500,18 +561,70 @@ export class TextInput {
   /** Move the cursor by `by` characters (the panel's ← →: the headset keyboard's own cursor keys
    * only move inside what it typed in this keyboard session). */
   moveCaret(by: number): void {
-    this.setCaret(this.state.caret + by);
+    // with a selection, an arrow goes to its edge (as on any text field)
+    const sel = selectionOf(this.state);
+    if (sel) this.setCaret(by < 0 ? sel[0] : sel[1]);
+    else this.setCaret(this.state.caret + by);
+  }
+
+  /** The selected range, or null. */
+  get selection(): [number, number] | null {
+    return selectionOf(this.state);
+  }
+
+  /**
+   * Select [from, to): what is typed next (headset keyboard, voice, any keyboard) replaces it, ⌫
+   * removes it. The text itself does not change until then.
+   */
+  select(from: number, to: number): void {
+    const n = this.state.text.length;
+    const a = Math.max(0, Math.min(n, from));
+    const b = Math.max(0, Math.min(n, to));
+    if (a === b) return this.setCaret(a);
+    this.state.anchor = a;
+    this.state.caret = b;
+    const [lo, hi] = [Math.min(a, b), Math.max(a, b)];
+    this.log(`selected ${lo}–${hi} of ${n}`);
+    if (this.segment) this.segment = new InsertSegment(this.state.text.slice(0, lo), this.state.text.slice(hi), this.buffer);
+    else this.field.setSelectionRange(lo, hi);
+    this.emit();
+  }
+
+  /** Select the word around the cursor (a double pinch on it). */
+  selectWord(at = this.state.caret): void {
+    const [a, b] = wordAt(this.state.text, at);
+    this.select(a, b);
+  }
+
+  /** Select the sentence around the cursor. */
+  selectSentence(at = this.state.caret): void {
+    const [a, b] = sentenceAt(this.state.text, selectionOf(this.state)?.[0] ?? at);
+    this.select(a, b);
+  }
+
+  selectAll(): void {
+    this.select(0, this.state.text.length);
+  }
+
+  /** Take out the selection (if any); true when there was one. */
+  private cutSelection(): boolean {
+    const sel = selectionOf(this.state);
+    if (!sel) return false;
+    this.setValue(this.state.text.slice(0, sel[0]) + this.state.text.slice(sel[1]), sel[0]);
+    return true;
   }
 
   /** Remove the character just before the cursor (the panel's ⌫: the system keyboard's own Backspace
    * only takes back what it typed in this keyboard session, and tells the page nothing otherwise). */
   backspace(): void {
+    if (this.cutSelection()) return;
     const r = backspaceAt(this.state.text, this.state.caret);
     this.setValue(r.text, r.caret);
   }
 
   /** Remove the word just before the cursor. */
   deleteWord(): void {
+    if (this.cutSelection()) return;
     const r = deleteWordBefore(this.state.text, this.state.caret);
     this.setValue(r.text, r.caret);
   }
@@ -549,6 +662,7 @@ export class TextInput {
   }
 
   private setValue(text: string, caret: number): void {
+    this.state.anchor = null;
     if (this.segment) this.segment = InsertSegment.at(text, caret, this.buffer);
     else {
       this.field.value = text;
@@ -592,6 +706,9 @@ export class TextInput {
       let sel = this.field.selectionStart ?? raw.length;
       if (sel <= 0 || sel > raw.length) sel = raw.length;
       const clean = raw.split(MARK).join('');
+      // nothing new from the keyboard: a selection stays as it is (not replaced by nothing)
+      if (selectionOf(this.state) && clean === this.buffer) return;
+      this.state.anchor = null;
       const marks = raw.slice(0, sel).split(MARK).length - 1;
       const r = this.segment.apply(clean, sel - marks);
       if (!clean && this.buffer) {
@@ -607,7 +724,10 @@ export class TextInput {
       if (!clean) this.settleSoon(0);
     } else {
       this.state.text = this.field.value;
-      this.state.caret = this.field.selectionStart ?? this.field.value.length;
+      const a = this.field.selectionStart ?? this.field.value.length;
+      const b = this.field.selectionEnd ?? a;
+      this.state.caret = b;
+      this.state.anchor = b !== a ? a : null;
     }
     // One line (a link's reason, a name): the Quest keyboard's Return key writes a line break into
     // the field without any key event. Take it out and treat it as "done".

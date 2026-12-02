@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { InsertSegment, deleteWordBefore, repairReplace, singleLine } from '../../src/xr/keyboard/text-input';
+import { InsertSegment, deleteWordBefore, repairReplace, selectionOf, sentenceAt, singleLine, wordAt } from '../../src/xr/keyboard/text-input';
 import { caretFromX, caretSpot, layoutText, scrollForCaret } from '../../src/xr/ui/text-layout';
 
 const ctx = { measureText: (s: string) => ({ width: s.length * 10 }) } as unknown as CanvasRenderingContext2D;
@@ -98,5 +98,29 @@ describe('singleLine (one-line fields and the Quest Return key)', () => {
   });
   it('takes pasted breaks out without submitting', () => {
     expect(singleLine('a\nb', 3)).toEqual({ text: 'ab', caret: 2, submitted: false });
+  });
+});
+
+describe('selecting text to change it', () => {
+  it('finds the word around the cursor (or just before it)', () => {
+    expect(wordAt('Sleep helps memory.', 14)).toEqual([12, 18]);
+    expect(wordAt('Sleep helps memory.', 18)).toEqual([12, 18]);
+    expect(wordAt('Sleep helps', 5)).toEqual([0, 5]);
+    const [a, b] = wordAt('睡眠有助记忆。', 2);
+    expect(a).toBeLessThanOrEqual(2);
+    expect(b).toBeGreaterThan(2);
+    expect(b).toBeLessThanOrEqual(6);
+  });
+  it('finds the sentence around the cursor, end mark included', () => {
+    const t = 'Sleep helps memory. Naps help too.';
+    expect(t.slice(...sentenceAt(t, 3))).toBe('Sleep helps memory.');
+    expect(t.slice(...sentenceAt(t, 25))).toBe('Naps help too.');
+    const c = '睡眠很重要。午睡也有用！';
+    expect(c.slice(...sentenceAt(c, 8))).toBe('午睡也有用！');
+  });
+  it('orders a selection either way and ignores an empty one', () => {
+    expect(selectionOf({ caret: 2, anchor: 9 })).toEqual([2, 9]);
+    expect(selectionOf({ caret: 4, anchor: 4 })).toBeNull();
+    expect(selectionOf({ caret: 4, anchor: null })).toBeNull();
   });
 });

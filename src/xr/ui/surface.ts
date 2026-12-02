@@ -30,6 +30,8 @@ export interface HitRegion extends Rect {
   data?: string;
   /** Regions marked as a scroll area accept drag-to-scroll. */
   scroll?: boolean;
+  /** Regions marked as text accept drag-to-select (see `onSelectDrag`). */
+  select?: boolean;
 }
 
 export type ActionHandler = (id: string, data: string | undefined, surface: Surface) => void;
@@ -44,6 +46,12 @@ export abstract class Surface {
   protected scrollY = 0;
   protected maxScroll = 0;
   private dirty = true;
+  /**
+   * A pinch dragged across a text region: from where it went down to where it is now (canvas px);
+   * `done` on letting go. Such a drag is not a click.
+   */
+  onSelectDrag: ((from: { x: number; y: number }, to: { x: number; y: number }, done: boolean) => void) | null = null;
+  private selDrag: { pointerId: number; from: { x: number; y: number }; moved: boolean } | null = null;
   private drag: { pointerId: number; startY: number; startScroll: number; moved: boolean; lastY: number; lastT: number; vel: number } | null = null;
   /** scroll speed left over from a flick (canvas px per second), slowing down each frame */
   private fling = 0;
@@ -299,8 +307,14 @@ export abstract class Surface {
     };
     m.addEventListener('pointermove', (e) => {
       this.lastPointed = performance.now();
-      const p = this.drag?.pointerId === e.pointerId ? this.planePx(e) : this.toPx(e);
+      const p = this.drag?.pointerId === e.pointerId || this.selDrag?.pointerId === e.pointerId ? this.planePx(e) : this.toPx(e);
       if (!p) return;
+      const sd = this.selDrag;
+      if (sd && sd.pointerId === e.pointerId) {
+        if (!sd.moved && Math.hypot(p.x - sd.from.x, p.y - sd.from.y) > 16) sd.moved = true;
+        if (sd.moved) this.onSelectDrag?.(sd.from, p, false);
+        return;
+      }
       if (this.drag && this.drag.pointerId === e.pointerId) {
         const dy = this.drag.startY - p.y;
         if (Math.abs(dy) > 12) this.drag.moved = true;
@@ -346,6 +360,11 @@ export abstract class Surface {
         this.invalidate();
         Surface.onPress?.(this, touch ? 'touch' : 'ray', e.point);
       }
+      if (h?.select && this.onSelectDrag && !touch) {
+        this.selDrag = { pointerId: e.pointerId, from: p, moved: false };
+        this.mesh.setPointerCapture(e.pointerId);
+        return;
+      }
       const inScroll = this.hits.some((h) => h.scroll && inRect(h, p.x, p.y));
       if (inScroll && this.maxScroll > 0) {
         this.fling = 0; // a pinch on moving text stops it
@@ -360,6 +379,16 @@ export abstract class Surface {
       if (this.pressed) {
         this.pressed = null;
         this.invalidate();
+      }
+      const sd = this.selDrag;
+      if (sd && sd.pointerId === e.pointerId) {
+        this.selDrag = null;
+        this.mesh.releasePointerCapture(e.pointerId);
+        if (sd.moved) {
+          const to = this.planePx(e);
+          this.onSelectDrag?.(sd.from, to ?? sd.from, true);
+          return;
+        }
       }
       // a fingertip lifts off wherever it drifted: the press counts where it touched down
       const p = down?.touch ? down : this.toPx(e);

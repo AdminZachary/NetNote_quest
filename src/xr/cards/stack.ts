@@ -1,9 +1,9 @@
 /**
  * Several cards in the air, arranged like windows on a desk but in space:
- *   - edge snap: let a card go touching another card (or with an edge near one of its edges) and it
- *     is drawn to it, edge to edge, in the same plane (a group, side by side or one above the other);
- *   - stack: let it go right over another card and it goes on top of it, like a deck: the front card
- *     is clear, the ones behind step back and up a little so their title strips show;
+ *   - stack: let a card go touching another card (overlapping it, or with an edge just reaching it),
+ *     or in front of or behind it and close, and it goes on top of it, like a deck: the front card is
+ *     clear, the ones behind step back and up a little so their title strips show. There can be
+ *     several decks;
  *   - bring to front: pick a card behind (its top strip) and it glides forward into the front place
  *     while the one that was in front settles back, as windows do in the headset's own window stacks
  *     (no lift, no tilt: a short move through depth that eases out softly). Cards behind are blurred;
@@ -29,12 +29,10 @@ export interface Snap {
 
 /** gap left between two cards snapped edge to edge (m) */
 export const SNAP_GAP = 0.014;
-/** how far apart two edges may be and still snap (m) */
-const SNAP_REACH = 0.09;
-/** how far out of the other card's plane a card may be and still snap or stack (m) */
-const PLANE_REACH = 0.22;
-/** a card dropped with its centre this close to another's (fraction of its size) goes on top of it */
-const STACK_REACH = 0.32;
+/** how far apart two edges may be and still count as touching (m) */
+const TOUCH_REACH = 0.03;
+/** in front of or behind another card (its outline overlapping), this close still stacks (m) */
+const DEPTH_REACH = 0.35;
 /** a deck shows this many cards behind the front one (more are hidden right behind the last) */
 export const STACK_SHOWN = 4;
 /** each card behind steps up (fraction of the card height, so its title shows), back and smaller */
@@ -60,58 +58,19 @@ function fromLocal(pose: CardPose, x: number, y: number, z: number, out = new Ve
 }
 
 /**
- * Where a card of `w` × `h` let go at `p` snaps against a card at `other` of `ow` × `oh`, if anywhere:
- * on top of it (a deck) when right over it, or edge to edge when an edge is near one of its edges.
+ * Whether a card of `w` × `h` let go at `p` goes onto the card at `other` (`ow` × `oh`): when the two
+ * touch (outlines overlapping or edges just meeting, near its plane), or when it is in front of or
+ * behind it, outlines overlapping, not touching but close. Then it goes on top, as a deck.
  */
 export function snapTo(p: Vector3, w: number, h: number, other: CardPose, ow: number, oh: number): Snap | null {
   const l = toLocal(other, p, tmp);
-  if (Math.abs(l.z) > PLANE_REACH) return null;
-  if (Math.abs(l.x) < ow * STACK_REACH && Math.abs(l.y) < oh * STACK_REACH) {
-    return { kind: 'stack', pose: { p: other.p.clone(), q: other.q.clone() } };
-  }
-  const sideGap = Math.abs(l.x) - (w + ow) / 2;
-  if (Math.abs(l.y) < Math.max(h, oh) * 0.45 && sideGap > -Math.min(w, ow) * 0.4 && sideGap < SNAP_REACH) {
-    const sx = Math.sign(l.x) || 1;
-    // level with it when nearly level, otherwise kept at the height you put it
-    const y = Math.abs(l.y) < Math.min(h, oh) * 0.18 ? 0 : l.y;
-    return { kind: sx > 0 ? 'right' : 'left', pose: { p: fromLocal(other, sx * ((w + ow) / 2 + SNAP_GAP), y, 0), q: other.q.clone() } };
-  }
-  const upGap = Math.abs(l.y) - (h + oh) / 2;
-  if (Math.abs(l.x) < Math.max(w, ow) * 0.45 && upGap > -Math.min(h, oh) * 0.4 && upGap < SNAP_REACH) {
-    const sy = Math.sign(l.y) || 1;
-    const x = Math.abs(l.x) < Math.min(w, ow) * 0.18 ? 0 : l.x;
-    return { kind: sy > 0 ? 'above' : 'below', pose: { p: fromLocal(other, x, sy * ((h + oh) / 2 + SNAP_GAP), 0), q: other.q.clone() } };
-  }
-  // any other touch (overlapping a corner, or one card half over the other): pushed out the shorter
-  // way and drawn to that edge, keeping as much of the edge shared as it can
-  const ox = (w + ow) / 2 - Math.abs(l.x);
-  const oy = (h + oh) / 2 - Math.abs(l.y);
-  if (ox > -SNAP_REACH && oy > -SNAP_REACH) {
-    if (ox / (w + ow) <= oy / (h + oh)) {
-      const sx = Math.sign(l.x) || 1;
-      const lim = (h + oh) / 2 - Math.min(h, oh) * 0.25;
-      const y = Math.max(-lim, Math.min(lim, l.y));
-      return { kind: sx > 0 ? 'right' : 'left', pose: { p: fromLocal(other, sx * ((w + ow) / 2 + SNAP_GAP), y, 0), q: other.q.clone() } };
-    }
-    const sy = Math.sign(l.y) || 1;
-    const lim = (w + ow) / 2 - Math.min(w, ow) * 0.25;
-    const x = Math.max(-lim, Math.min(lim, l.x));
-    return { kind: sy > 0 ? 'above' : 'below', pose: { p: fromLocal(other, x, sy * ((h + oh) / 2 + SNAP_GAP), 0), q: other.q.clone() } };
-  }
-  return null;
+  if (Math.abs(l.z) > DEPTH_REACH) return null;
+  if (Math.abs(l.x) > (w + ow) / 2 + TOUCH_REACH || Math.abs(l.y) > (h + oh) / 2 + TOUCH_REACH) return null;
+  return { kind: 'stack', pose: { p: other.p.clone(), q: other.q.clone() } };
 }
 
-/**
- * Where a card that has just been opened at `p` goes when it touches a card already out: edge to edge
- * with it, as if dragged there. Never into a deck (a new card is never hidden behind one or hides
- * it): right over a card, it goes beside it, on the side it leans to (the right when dead centre).
- */
-export function openSnap(p: Vector3, w: number, h: number, other: CardPose, ow: number, oh: number): Snap | null {
-  const s = snapTo(p, w, h, other, ow, oh);
-  if (!s || s.kind !== 'stack') return s;
-  const sx = toLocal(other, p, new Vector3()).x < -0.001 ? -1 : 1;
-  return { kind: sx > 0 ? 'right' : 'left', pose: { p: fromLocal(other, sx * ((w + ow) / 2 + SNAP_GAP), 0, 0), q: other.q.clone() } };
-}
+/** A card that has just been opened at `p`: onto the card it touches, the same way as one let go there. */
+export const openSnap = snapTo;
 
 /** The slot of the `i`-th card of a deck (0 = front) whose front card sits at `base`. */
 export function stackSlot(base: CardPose, i: number, h: number): { p: Vector3; q: Quaternion; scale: number; dim: number } {

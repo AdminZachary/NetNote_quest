@@ -25,6 +25,8 @@ export interface EditorModel {
   text: string;
   /** caret index in `text` */
   caret: number;
+  /** the selected range (what typing or ⌫ replaces), or null */
+  sel?: [number, number] | null;
   keyboardOpen: boolean;
   dirty: boolean;
 }
@@ -123,11 +125,11 @@ export class NoteEditor extends Surface {
     ctx.lineWidth = m.keyboardOpen ? 4 : 2;
     ctx.strokeStyle = m.keyboardOpen ? COLORS.accent : 'rgba(255,255,255,0.16)';
     ctx.stroke();
-    this.hit({ id: 'type', ...box });
+    this.hit({ id: 'type', ...box, select: true });
     ctx.font = font(34, 400);
     if (m.text) {
       // the cursor shows all the time (it blinks while the keyboard is up), so you see where typing goes
-      this.textBox.draw(ctx, box, m.text, m.caret, this.caretOn || !m.keyboardOpen);
+      this.textBox.draw(ctx, box, m.text, m.caret, !m.sel && (this.caretOn || !m.keyboardOpen), m.sel ?? null);
     } else {
       ctx.fillStyle = COLORS.textFaint;
       ctx.fillText(tr.typeHere, box.x + 24, box.y + 38);
@@ -140,8 +142,10 @@ export class NoteEditor extends Surface {
       [
         ['left', '←', 'ghost'],
         ['right', '→', 'ghost'],
-        ['back', '⌫', lit ? 'primary' : 'ghost'],
+        ['back', '⌫', lit || m.sel ? 'primary' : 'ghost'],
         ['word', tr.deleteWord, 'ghost'],
+        ['sentence', tr.selectSentence, m.sel ? 'primary' : 'ghost'],
+        ['all', tr.selectAll, 'ghost'],
         ['clear', tr.clearBlock, 'ghost'],
       ],
       [
@@ -164,7 +168,7 @@ export class NoteEditor extends Surface {
     });
     ctx.font = font(24, lit ? 600 : 400);
     ctx.fillStyle = lit ? COLORS.accent : COLORS.textFaint;
-    ctx.fillText(fit(ctx, lit ? tr.kbBufferOut : tr.editHint, W - PAD * 2), PAD, 624);
+    ctx.fillText(fit(ctx, m.sel ? tr.selHint : lit ? tr.kbBufferOut : tr.editHint, W - PAD * 2), PAD, 624);
 
     // every block of the note: pinch one to edit it
     const listH = LIST_BOTTOM - LIST_TOP;

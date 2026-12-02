@@ -111,7 +111,7 @@ export class CaretBox {
     private readonly firstY = 38,
   ) {}
 
-  draw(ctx: Ctx, box: Rect, text: string, caret: number, showCaret: boolean): void {
+  draw(ctx: Ctx, box: Rect, text: string, caret: number, showCaret: boolean, sel: [number, number] | null = null): void {
     this.box = box;
     this.source = text;
     const w = box.w - this.inset * 2;
@@ -119,6 +119,18 @@ export class CaretBox {
     const rows = Math.max(1, Math.floor((box.h - 30) / this.lineH));
     const spot = caretSpot(ctx, this.lines, text, Math.max(0, Math.min(text.length, caret)));
     this.top = scrollForCaret(this.top, spot.line, this.lines.length, rows);
+    if (sel) {
+      // the selection: a lit band behind the text, line by line
+      const a = caretSpot(ctx, this.lines, text, sel[0]);
+      const b = caretSpot(ctx, this.lines, text, sel[1]);
+      ctx.fillStyle = 'rgba(95, 242, 255, 0.30)';
+      for (let li = Math.max(a.line, this.top); li <= b.line && li < this.top + rows; li++) {
+        const x0 = li === a.line ? a.x : 0;
+        const x1 = li === b.line ? b.x : ctx.measureText(this.lines[li]!.text).width + 10;
+        const row = li - this.top;
+        ctx.fillRect(box.x + this.inset + x0, box.y + this.firstY + row * this.lineH - this.lineH / 2 + 2, Math.max(6, x1 - x0), this.lineH - 4);
+      }
+    }
     ctx.fillStyle = COLORS.text;
     for (let i = 0; i < rows && this.top + i < this.lines.length; i++) {
       ctx.fillText(this.lines[this.top + i]!.text, box.x + this.inset, box.y + this.firstY + i * this.lineH);
