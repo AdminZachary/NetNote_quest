@@ -1,14 +1,17 @@
 /**
- * What the finger lens shows: golden dashed threads between notes that probably belong together but
+ * What Lumen's light shows: golden dashed threads between notes that probably belong together but
  * are not linked yet, with a soft glow on the stars at their ends. They are always there, but drawn
- * only inside the cone you look through (a mask in the shader, with a soft edge), so outside the ring
- * the graph looks exactly as before.
+ * only inside the cone of light (a mask in the shader, with a soft edge), so outside it the graph
+ * looks exactly as before. The pair you held the light on stays a moment after the light moves on,
+ * fading slowly.
  *
  * Cheap on Quest: one ribbon (4 vertices) per pair and one quad per end, at most MAX_PAIRS pairs,
  * additive and without depth writes; nothing is drawn at all while the lens is down.
  */
 import { AdditiveBlending, BufferAttribute, DoubleSide, BufferGeometry, Color, Group, Mesh, ShaderMaterial, type Vector3 } from '@iwsdk/core';
-import { COLORS } from '../theme';
+
+/** Lumen's golds: the light, its bright core, the haze round it, and the specks that drift in it */
+export const LUMEN = { body: '#FFD166', core: '#FFE8B0', haze: '#D9A441', speck: '#FFF5DE' } as const;
 
 export const MAX_PAIRS = 40;
 
@@ -18,6 +21,8 @@ uniform vec3 uDir;
 uniform float uCosOuter;
 uniform float uCosInner;
 uniform float uOn;
+uniform float uKeep;
+uniform float uKeepA;
 float lensMask(vec3 w) {
   float c = dot(normalize(w - uEye), uDir);
   return smoothstep(uCosOuter, uCosInner, c) * uOn;
@@ -34,6 +39,8 @@ varying vec3 vWorld;
 varying float vSide;
 varying float vDist;
 varying float vFocus;
+varying float vKeep;
+uniform float uKeep;
 void main() {
   vec4 w = modelMatrix * vec4(position, 1.0);
   vec3 o = (modelMatrix * vec4(aOther, 1.0)).xyz;
@@ -49,6 +56,7 @@ void main() {
   vSide = aSide;
   vDist = aT * len;
   vFocus = focus;
+  vKeep = abs(aPair - uKeep) < 0.5 ? 1.0 : 0.0;
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
@@ -61,8 +69,9 @@ varying vec3 vWorld;
 varying float vSide;
 varying float vDist;
 varying float vFocus;
+varying float vKeep;
 void main() {
-  float m = lensMask(vWorld);
+  float m = max(lensMask(vWorld), vKeep * uKeepA);
   if (m <= 0.001) discard;
   // soft dashes that drift slowly from one note to the other
   float f = fract(vDist / uDash - uTime);
@@ -80,6 +89,8 @@ uniform float uFocus;
 varying vec3 vWorld;
 varying vec2 vUv;
 varying float vFocus;
+varying float vKeep;
+uniform float uKeep;
 void main() {
   vec3 c = (modelMatrix * vec4(position, 1.0)).xyz;
   vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
@@ -91,6 +102,7 @@ void main() {
   vWorld = c;
   vUv = aCorner;
   vFocus = focus;
+  vKeep = abs(aPair - uKeep) < 0.5 ? 1.0 : 0.0;
   gl_Position = projectionMatrix * viewMatrix * vec4(c + (right * aCorner.x + up * aCorner.y) * s, 1.0);
 }`;
 
@@ -100,8 +112,9 @@ uniform vec3 uColor;
 varying vec3 vWorld;
 varying vec2 vUv;
 varying float vFocus;
+varying float vKeep;
 void main() {
-  float m = lensMask(vWorld);
+  float m = max(lensMask(vWorld), vKeep * uKeepA);
   float r = length(vUv);
   if (m <= 0.001 || r > 1.0) discard;
   float g = exp(-r * r * 5.0) + 0.5 * exp(-pow((r - 0.62) / 0.08, 2.0)) * vFocus;
@@ -120,7 +133,9 @@ export class HiddenLinks {
     uCosInner: { value: 1 },
     uOn: { value: 0 },
     uFocus: { value: -1 },
-    uColor: { value: new Color(COLORS.gold) },
+    uKeep: { value: -1 },
+    uKeepA: { value: 0 },
+    uColor: { value: new Color(LUMEN.body) },
     uWidth: { value: 0.0019 }, // half width, radians
     uDash: { value: 0.016 },
     uSize: { value: 0.009 }, // radians
@@ -200,7 +215,8 @@ export class HiddenLinks {
   /**
    * Per frame while the lens is (or is fading) up. `positions` are the graph's, in layout units;
    * eye and dir are in world space; `on` fades the whole thing in and out; `focus` is the pair index
-   * you look at most squarely (-1 for none).
+   * the light falls on most squarely (-1 for none); `keep` is a pair that stays shown at `keepA`
+   * (0–1) after the light has moved on.
    */
   update(
     positions: readonly Vector3[],
@@ -212,10 +228,14 @@ export class HiddenLinks {
     focus: number,
     dt: number,
     reduced: boolean,
+    keep = -1,
+    keepA = 0,
   ): void {
-    this.group.visible = on > 0.001 && this.pairs.length > 0;
+    this.group.visible = (on > 0.001 || (keep >= 0 && keepA > 0.001)) && this.pairs.length > 0;
     const u = this.uniforms;
     u.uOn.value = on;
+    u.uKeep.value = keep;
+    u.uKeepA.value = keepA;
     if (!this.group.visible || !this.ribbon || !this.glow) return;
     u.uEye.value = [eye.x, eye.y, eye.z];
     u.uDir.value = [dir.x, dir.y, dir.z];
@@ -269,7 +289,7 @@ void main() {
   gl_FragColor = vec4(uColor, (rim + halo + inside) * uOn);
 }`;
 
-/** The thin glowing rim at your fingers that tells you the lens is up. Faces your eye. */
+/** The thin glowing rim at your fingers that tells you the light is on. Faces your eye. */
 export class LensRim {
   readonly mesh: Mesh;
   private readonly mat: ShaderMaterial;
@@ -282,7 +302,7 @@ export class LensRim {
       depthWrite: false,
       depthTest: false,
       blending: AdditiveBlending,
-      uniforms: { uColor: { value: new Color(COLORS.gold) }, uOn: { value: 0 }, uFound: { value: 0 } },
+      uniforms: { uColor: { value: new Color(LUMEN.body) }, uOn: { value: 0 }, uFound: { value: 0 } },
     });
     const g = new BufferGeometry();
     g.setAttribute('position', new BufferAttribute(new Float32Array([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0]), 3));

@@ -116,7 +116,8 @@ import { easeOutCubic, follow, MOTION, popScale, reduceMotion, setReduceMotion }
 import { Sound } from './audio/sfx';
 import { ARRIVE_SECONDS, arrival, Materializer } from './motion/materialize';
 import { CompanionBrain, type SpeechButton } from './companion/brain';
-import { focusPair, LENS_REACH, LensGesture, lensView, RING_JOINTS, ringFromJoints, spyglass, type LensRing, type LensView } from './interaction/lens';
+import { beamView, focusPair, LensGesture, RING_JOINTS, ringFromJoints, spyglass, type LensRing, type LensView } from './interaction/lens';
+import { LumenBeam } from './graph/beam';
 import { HiddenLinks, LensRim, MAX_PAIRS } from './graph/hidden-links';
 import { Label, type LabelStyle } from './graph/labels';
 
@@ -124,7 +125,7 @@ import { Label, type LabelStyle } from './graph/labels';
 const KB_LOG_LABEL: LabelStyle = { px: 30, weight: 500, color: '#ffd166', pill: 'rgba(2,16,22,0.85)', maxWidth: 1400 };
 const PULL_LABEL: LabelStyle = { px: 44, weight: 600, color: '#5ff2ff', pill: 'rgba(2,16,22,0.72)', maxWidth: 600 };
 /** the reason under the lens: why the pair you look at probably belongs together */
-const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: COLORS.gold, pill: 'rgba(5,8,18,0.62)', maxWidth: 980 };
+const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: '#FFE8B0', pill: 'rgba(5,8,18,0.62)', maxWidth: 980 };
 import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
@@ -261,10 +262,17 @@ export class NetNoteApp {
   private readAt: Home | null = null;
   /** cards arriving out of their star and leaving back into it */
   readonly materializer = new Materializer();
-  /** the finger lens: thumb and index curled into a ring and held up to the eye shows hidden links */
+  /** Lumen: thumb and index curled into a ring cast a cone of gold light that shows hidden links */
   readonly lens = new LensGesture();
   readonly hiddenLinks = new HiddenLinks();
   private readonly lensRim = new LensRim();
+  readonly beam = new LumenBeam();
+  /** the last finger ring read (tests, tuning) */
+  ringSeen: { radius: number; facing: number } | null = null;
+  /** the light's direction, smoothed (a hand is never quite still) */
+  private beamDir: Vector3 | null = null;
+  /** the pair the light rested on, kept a moment after it moves on */
+  lensKeep: { i: number; key: string; a: number } | null = null;
   private readonly lensCaption = new Label();
   /** the zoom / spread readout floating between your hands while you pull them apart */
   private readonly pullReadout = new Label();
@@ -295,7 +303,7 @@ export class NetNoteApp {
   /** both hands pinching empty space and pulling: zoom the web, or spread the note in focus */
   private pull: { d0: number; scale0: number; spread0: number; mode: 'zoom' | 'spread'; prev: Vector3 } | null = null;
   /** tests and screenshots: a ring held still at this place (world), instead of reading the hands */
-  lensOverride: { centre: Vector3; radius: number } | null = null;
+  lensOverride: { centre: Vector3; radius: number; normal?: Vector3 } | null = null;
   /** a ring is forming near your face (not yet confirmed): a pinch then must not pull a card out */
   private lensForming = false;
   private lensOn = 0;
@@ -472,7 +480,7 @@ export class NetNoteApp {
     // motion, sound and the companion
     this.graph.root.add(this.flows.points);
     this.graph.root.add(this.hiddenLinks.group);
-    scene.add(this.lensRim.mesh, this.lensCaption.sprite);
+    scene.add(this.lensRim.mesh, this.lensCaption.sprite, this.beam.group);
     this.lensCaption.sprite.center.set(0.5, 1);
     this.lensCaption.sprite.renderOrder = 5; // like the star names: a panel in front still covers it
     this.lensCaption.sprite.visible = false;
@@ -3938,32 +3946,34 @@ export class NetNoteApp {
    * With several cards out, the one you are on glows and the others step back a little (dimmer text,
    * fainter glass edge), so the eye lands on the card you are thinking about.
    */
-  // ---------- the finger lens ----------
+  // ---------- Lumen: the light from a finger ring ----------
 
-  /** The ring you are holding up (hand joints, a controller with the grip held, or the test override). */
+  /** The ring you are holding (hand joints, a controller with the grip held, or the test override). */
   private lensRing(eye: Vector3, gaze: Vector3): { ring: LensRing; view: LensView } | null {
     this.lensForming = false;
     if (this.lensOverride) {
-      const n = eye.clone().sub(this.lensOverride.centre).normalize();
+      const n = this.lensOverride.normal?.clone().normalize() ?? this.lensOverride.centre.clone().sub(eye).normalize();
       const ring = { centre: this.lensOverride.centre.clone(), radius: this.lensOverride.radius, normal: n };
-      const view = lensView(eye, gaze, ring);
+      const view = beamView(eye, ring);
       return view ? { ring, view } : null;
     }
     if (!this.immersive) return null;
+    // a pinch already holding something (dragging a star, a panel, a stack) is never the light
+    if (!this.lens.active && (this.connect || this.panelDrag || this.grab || this.deckDrag || this.pull)) return null;
     for (const h of ['right', 'left'] as const) {
       const j = this.joints(h, [...RING_JOINTS]);
       if (j) {
         const ring = ringFromJoints(j, this.lens.active);
         if (!ring) continue;
-        // close to the eye and turned towards it: you are raising a lens (a pinch to pull a star is
-        // made further out, so it is never mistaken for one)
-        const toEye = eye.clone().sub(ring.centre);
-        if (toEye.length() < LENS_REACH && Math.abs(toEye.normalize().dot(ring.normal)) > 0.5) this.lensForming = true;
-        const view = lensView(eye, gaze, ring);
-        if (view) return { ring, view };
-        continue;
+        this.ringSeen = { radius: ring.radius, facing: Math.abs(ring.normal.dot(gaze)) };
+        // a ring facing out the way you look, wherever it is held, is the light (a pinch made to
+        // point at a star holds its loop side on, so it is never taken for one)
+        const view = beamView(eye, ring, gaze);
+        if (!view) continue;
+        this.lensForming = true;
+        return { ring, view };
       }
-      // a controller: held up to the eye with the grip pressed, like a spyglass
+      // a controller: held up near your face with the grip pressed, a small lamp
       const src = [...(this.world.session?.inputSources ?? [])].find((s) => s.handedness === h && !s.hand);
       const squeezed = !!src?.gamepad?.buttons[1]?.pressed;
       const grip = (this.world as unknown as { player?: { gripSpaces?: Record<string, Object3D | undefined> } }).player?.gripSpaces?.[h];
@@ -3971,7 +3981,7 @@ export class NetNoteApp {
       const ring = spyglass(eye, gaze, grip.getWorldPosition(new Vector3()));
       if (!ring) continue;
       this.lensForming = true;
-      const view = lensView(eye, gaze, ring);
+      const view = beamView(eye, ring);
       if (view) return { ring, view };
     }
     return null;
@@ -3994,31 +4004,49 @@ export class NetNoteApp {
     const seen = this.lensRing(eye, gaze);
     const was = this.lens.active;
     const on = this.lens.update(seen?.ring ?? null, dt);
-    if (seen) this.lensView = seen.view;
+    if (seen) {
+      // the direction follows the hand over about a tenth of a second
+      const k = reduced || !this.beamDir ? 1 : 1 - Math.exp(-dt / 0.11);
+      this.beamDir = (this.beamDir ?? seen.view.dir.clone()).lerp(seen.view.dir, k).normalize();
+      this.lensView = { ...seen.view, from: this.lens.ring?.centre.clone() ?? seen.view.from, dir: this.beamDir.clone() };
+    }
     if (on && !was) this.lensUp();
     if (!on && was) this.lensDown();
     const target = on ? 1 : 0;
-    this.lensOn = reduced ? target : this.lensOn + (target - this.lensOn) * Math.min(1, dt * (on ? 14 : 9));
-    if (this.lensOn < 0.002 && !on) {
-      this.lensOn = 0;
-      this.hiddenLinks.update(this.graph.positions, eye, gaze, 1, 1, 0, -1, dt, reduced);
-      this.lensRim.place(eye, 0.01, eye, 0, 0);
-      this.lensCaption.sprite.visible = false;
-      return;
+    // on quickly; off slowly, the light and what it showed fading out over most of a second
+    this.lensOn = reduced ? target : this.lensOn + (target - this.lensOn) * Math.min(1, dt * (on ? 12 : 3));
+    // what the light rested on stays a little after it has moved on
+    const keep = this.lensKeep;
+    if (keep) {
+      keep.a -= dt / 0.9;
+      if (keep.a <= 0) this.lensKeep = null;
     }
     const view = this.lensView;
+    this.beam.update(view && this.lensOn > 0.002 ? view : null, this.lensOn, this.lensFound, this.lens.ring, seen ? this.lens.charge : 0, eye, dt, reduced);
+    if (this.lensOn < 0.01 && !on) {
+      this.lensOn = 0;
+      this.beamDir = null;
+      this.hiddenLinks.update(this.graph.positions, eye, gaze, 1, 1, 0, -1, dt, reduced, this.lensKeep?.i ?? -1, this.lensKeep?.a ?? 0);
+      this.lensRim.place(eye, 0.01, eye, 0, 0);
+      this.placeLensCaption(null, null, eye);
+      return;
+    }
     if (!view) return;
     this.lensPairs();
-    // which pair you look at most squarely (world positions of their stars)
+    // which pair the light falls on most squarely (world positions of their stars)
     const g = this.graph;
     g.root.updateMatrixWorld();
     const world = this.lensRows.map((r) => ({ a: g.worldPos(r.pair![0])!, b: g.worldPos(r.pair![1])! }));
-    const fi = on ? focusPair(eye, view, world) : -1;
+    const fi = on ? focusPair(view, world) : -1;
     const row = fi >= 0 ? this.lensRows[fi]! : null;
     if (row && this.lensFocus?.key !== row.key) {
+      this.leaveFocus();
       this.lensFocus = { key: row.key, pair: row.pair!, held: 0 };
       this.sound.play('hover', world[fi]!.a.clone().lerp(world[fi]!.b, 0.5), this.world.session);
-    } else if (!row && on) this.lensFocus = null;
+    } else if (!row && on) {
+      this.leaveFocus();
+      this.lensFocus = null;
+    }
     if (this.lensFocus && row) this.lensFocus.held += dt;
     if (row && !this.lensChimed) {
       this.lensChimed = true;
@@ -4026,18 +4054,32 @@ export class NetNoteApp {
     }
     g.peek = this.lensFocus && on ? [...this.lensFocus.pair] : [];
     this.lensFound += ((row ? 1 : 0) - this.lensFound) * Math.min(1, dt * 10);
-    this.hiddenLinks.update(g.positions, eye, view.dir, view.cosOuter, view.cosInner, this.lensOn, fi, dt, reduced);
-    this.placeLensCaption(eye, quat, view, row, row ? world[fi]! : null);
+    const k = this.lensKeep && this.lensKeep.i !== fi ? this.lensKeep : null;
+    this.hiddenLinks.update(g.positions, view.from, view.dir, view.cosOuter, view.cosInner, this.lensOn, fi, dt, reduced, k?.i ?? -1, k?.a ?? 0);
+    // after half a second on one pair, why it probably belongs together (kept while that pair lingers)
+    const shown = row && this.lensFocus && this.lensFocus.held >= 0.5 ? { row, at: world[fi]! } : null;
+    const kept = !shown && k ? this.lensRows.findIndex((r) => r.key === k.key) : -1;
+    if (shown) this.placeLensCaption(shown.row, shown.at, eye, this.lensOn);
+    else if (kept >= 0) this.placeLensCaption(this.lensRows[kept]!, world[kept]!, eye, k!.a);
+    else this.placeLensCaption(null, null, eye);
     const ring = this.lens.ring;
     if (ring) this.lensRim.place(ring.centre, ring.radius, eye, this.lensOn, this.lensFound);
     else this.lensRim.place(eye, 0.01, eye, 0, 0);
   }
 
+  /** The light moves off a pair it rested on: that pair stays shown a moment, fading. */
+  private leaveFocus(): void {
+    const f = this.lensFocus;
+    if (!f || f.held < 0.3) return;
+    const i = this.lensRows.findIndex((r) => r.key === f.key);
+    if (i >= 0) this.lensKeep = { i, key: f.key, a: 1 };
+  }
+
   /**
-   * The reason for the pair you look at, just below the edge of the view and at the pair's own depth
-   * (reading it never makes your eyes jump to your hand and back).
+   * Why the pair probably belongs together, just under the middle of its thread and a little nearer
+   * you (reading it never sends your eyes back to your hand). Fades with `alpha`.
    */
-  private placeLensCaption(eye: Vector3, quat: Quaternion, view: LensView, row: InsightRow | null, pair: { a: Vector3; b: Vector3 } | null): void {
+  private placeLensCaption(row: InsightRow | null, pair: { a: Vector3; b: Vector3 } | null, eye: Vector3, alpha = 1): void {
     const cap = this.lensCaption;
     if (!row || !pair || !row.sub) {
       cap.opacity = Math.max(0, ((cap.sprite.material as unknown as { opacity: number }).opacity ?? 0) - 0.15);
@@ -4047,22 +4089,20 @@ export class NetNoteApp {
     cap.set(row.sub, LENS_CAPTION);
     const mid = pair.a.clone().lerp(pair.b, 0.5);
     const depth = Math.max(0.6, mid.distanceTo(eye));
-    const down = new Vector3(0, -1, 0).applyQuaternion(quat);
-    down.addScaledVector(view.dir, -down.dot(view.dir)).normalize();
-    const a = view.half * 1.15;
     cap.sprite.position
-      .copy(eye)
-      .addScaledVector(view.dir, Math.cos(a) * depth)
-      .addScaledVector(down, Math.sin(a) * depth);
+      .copy(mid)
+      .lerp(eye, 0.1)
+      .add(new Vector3(0, -0.035 * depth, 0));
     cap.setHeight(depth * Math.tan((1.25 * Math.PI) / 180), 1);
-    cap.opacity = this.lensOn;
-    cap.sprite.visible = this.lensOn > 0.01;
+    cap.opacity = alpha;
+    cap.sprite.visible = alpha > 0.01;
   }
 
-  /** The lens comes up: a pinch made while forming it is not a grab of a star. */
+  /** The light comes on: a pinch made while forming the ring is not a grab of a star. */
   private lensUp(): void {
     this.lensChimed = false;
     this.lensFocus = null;
+    this.lensKeep = null;
     this.lensKey = '';
     const c = this.connect;
     if (c && !c.pulled) {

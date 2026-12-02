@@ -179,7 +179,8 @@ const en = {
               : 'Thinking this late? You are brave',
   petFound: (n: number) => ` · ${n} possible ${n === 1 ? 'link' : 'links'} worth a look`,
   petRelated: (a: string, b: string) => `“${a}” and “${b}” seem related`,
-  lensHint: 'Gold threads in the ring: notes that belong together but are not linked yet. Look at one, then lower your hand',
+  lensHint:
+    'Lumen: the gold light from your finger ring shows notes that belong together but are not linked yet. Hold it on one to see why, then lower your hand to connect them',
   petLonely: 'Nothing links here yet, find it a friend?',
   petLinked: (n: number) => [`Connected! That makes ${n} threads`, 'One more line of thought', 'They finally met!'],
   petSaved: ['Saved ✍️', 'Nicely put', 'Written down'],
@@ -495,7 +496,7 @@ const zh: Dict = {
               : '这么晚还在思考，辛苦啦',
   petFound: (n) => `\u3000有 ${n} 处联系值得一看`,
   petRelated: (a, b) => `「${a}」和「${b}」好像有关系哦`,
-  lensHint: '圈里的金线：还没连上、但可能相关的笔记。看准一条，放下手就能连上',
+  lensHint: 'Lumen：手指圆环射出的金光会照出还没连上、但可能相关的笔记。照住一条停一下看理由，放下手就能连上',
   petLonely: '还没有笔记链接到这里，要不要给它找个朋友？',
   petLinked: (n) => [`连上啦！我们一起连起了 ${n} 条线`, '又多了一条思路～', '它们终于认识了！'],
   petSaved: ['记下来啦 ✍️', '写得真好', '保存好啦'],

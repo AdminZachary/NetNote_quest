@@ -1,12 +1,12 @@
 /**
- * The finger lens: curl your thumb and index finger into a ring and hold it up to your eye, the way
- * every child has made a telescope. Looking through the ring shows what is normally hidden: the
- * connections your notes probably have but you have not made yet (golden dashed threads). Outside the
- * ring the graph stays exactly as it was.
+ * Lumen: curl your thumb and index finger into a ring, anywhere you can comfortably hold it, and a
+ * soft cone of golden light shines out of it. Where the light falls it shows what is normally hidden:
+ * the connections your notes probably have but you have not made yet (golden dashed threads). Outside
+ * the light the graph stays exactly as it was. Not a lens you look through: a light you aim.
  *
- * This file is the pure part: reading the ring from the hand joints, deciding whether you are looking
- * through it, the cone of view it makes, and which hidden pair you are looking at most squarely. With
- * a controller, hold it up to your eye with the grip pressed (a spyglass).
+ * This file is the pure part: reading the ring from the hand joints, the cone of light it casts, and
+ * which hidden pair the light falls on most squarely. With a controller, hold it up near your face
+ * with the grip pressed (a small lamp).
  */
 import { Vector3 } from '@iwsdk/core';
 
@@ -31,7 +31,9 @@ export interface LensRing {
 }
 
 export interface LensView {
-  /** unit vector from the eye through the middle of the ring */
+  /** where the light comes from: the middle of the ring */
+  from: Vector3;
+  /** unit vector along the light */
   dir: Vector3;
   /** cos of the half angle where the reveal ends (soft edge from inner to outer) */
   cosOuter: number;
@@ -40,8 +42,10 @@ export interface LensView {
   half: number;
 }
 
-/** how far from the eye a ring still counts as held up to it (a pinch at arm's length never does) */
-export const LENS_REACH = 0.32;
+/** a ring this close to the eye is too near the face to cast from (and its tracking is poor) */
+export const BEAM_MIN = 0.1;
+/** half angle of the light: wide enough that a hand need not be still, narrow enough to aim */
+export const BEAM_HALF = (15 * Math.PI) / 180;
 
 /** roughly half a finger: joint positions are on the bone, the hole's edge is the skin */
 const FINGER = 0.008;
@@ -79,23 +83,27 @@ export function ringFromJoints(j: readonly Vector3[], holding = false): LensRing
 }
 
 /**
- * Whether you are looking through the ring, and the cone it makes: it has to be close to the eye
- * (6 to 32 cm), in front of you (within 35° of where you look) and turned to face you. The cone is a
- * little wider than the hole really is, so a slightly shaky hand still sees something, and never so
- * narrow that nothing fits through it.
+ * The cone of light a ring casts: from its middle, along the hole and away from you (the ring's
+ * normal, leant a little (15 %) towards the line from your eye, which tracking reads steadily
+ * even when the ring is turned almost edge on). Null when the ring is too close to the face, or
+ * (given where you look) turned side on to it.
  */
-export function lensView(eye: Vector3, gaze: Vector3, ring: LensRing): LensView | null {
+export function beamView(eye: Vector3, ring: LensRing, gaze: Vector3 | null = null): LensView | null {
   const d = ring.centre.clone().sub(eye);
   const dist = d.length();
-  if (dist < 0.06 || dist > LENS_REACH) return null;
+  if (dist < BEAM_MIN) return null;
   d.multiplyScalar(1 / dist);
-  if (d.dot(gaze) < Math.cos(deg(35))) return null;
-  if (Math.abs(d.dot(ring.normal)) < 0.5) return null;
-  const half = Math.min(deg(16), Math.max(deg(4), Math.atan(ring.radius / dist) * 1.25));
-  return { dir: d, half, cosOuter: Math.cos(half), cosInner: Math.cos(half * 0.72) };
+  const n = ring.normal.clone();
+  if (n.dot(d) < 0) n.negate();
+  // the ring must face out the way you look (within 45°): a pinch made to point at something holds
+  // its little loop side on, so it is never taken for the light
+  if (gaze && Math.abs(n.dot(gaze)) < 0.7) return null;
+  const dir = n.multiplyScalar(0.85).addScaledVector(d, 0.15).normalize();
+  const half = BEAM_HALF;
+  return { from: ring.centre.clone(), dir, half, cosOuter: Math.cos(half), cosInner: Math.cos(half * 0.6) };
 }
 
-/** A controller held up to the eye with the grip pressed: a small spyglass in front of it. */
+/** A controller held up near your face with the grip pressed: a small lamp, shining where you look past it. */
 export function spyglass(eye: Vector3, gaze: Vector3, grip: Vector3): LensRing | null {
   const d = grip.clone().sub(eye);
   const dist = d.length();
@@ -112,10 +120,11 @@ export function cosToAxis(eye: Vector3, dir: Vector3, p: Vector3): number {
 }
 
 /**
- * The pair you are looking at most squarely: the one whose thread passes closest to the middle of the
- * view, if any part of it is inside. Returns its index, or -1.
+ * The pair the light falls on most squarely: the one whose thread passes closest to the middle of
+ * the beam, if any part of it is inside. Returns its index, or -1.
  */
-export function focusPair(eye: Vector3, view: LensView, pairs: readonly { a: Vector3; b: Vector3 }[]): number {
+export function focusPair(view: LensView, pairs: readonly { a: Vector3; b: Vector3 }[]): number {
+  const eye = view.from;
   let best = -1;
   let bestCos = view.cosOuter;
   const p = new Vector3();
@@ -134,20 +143,25 @@ export function focusPair(eye: Vector3, view: LensView, pairs: readonly { a: Vec
 }
 
 /**
- * Holding the gesture: it takes a moment of a steady ring to come up (so passing your hand by your
- * face does nothing), and a moment without it to go away (so a finger slipping for a frame does not
- * close it). The ring itself is smoothed against hand-tracking jitter.
+ * Holding the gesture: it takes a moment of a steady ring for the light to come on (the light gathers
+ * on the ring meanwhile, so you see it was understood; a hand passing by does nothing), and a moment
+ * without it to go off (so a finger slipping for a frame does not put it out). The ring itself is
+ * smoothed against hand-tracking jitter.
  */
 export class LensGesture {
   active = false;
   /** seconds the lens has been up */
   age = 0;
   ring: LensRing | null = null;
+  /** 0–1 while a ring is being held but the light is not on yet (the gathering), 1 once it is */
+  get charge(): number {
+    return this.active ? 1 : Math.min(1, this.seen / this.onAfter);
+  }
   private seen = 0;
   private lost = 0;
 
   constructor(
-    private readonly onAfter = 0.12,
+    private readonly onAfter = 0.22,
     private readonly offAfter = 0.18,
   ) {}
 

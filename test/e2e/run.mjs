@@ -350,8 +350,9 @@ async function immersive(browser) {
   );
   await page.waitForFunction(() => !window.netnote.app.turn && !window.netnote.app.materializer.busy, null, { timeout: 5000 });
 
-  // the finger lens: a ring held up to the eye shows the hidden (suggested) links inside it only;
-  // lowering it after looking at one leaves that pair lit and the companion offers to connect them
+  // Lumen: a finger ring held low, at the hand's ease, casts a cone of gold light that shows the hidden
+  // (suggested) links where it falls; held on one, it says why; lowering it after that leaves the
+  // pair lit and the companion offers to connect them
   const lensPair = await page.evaluate(() => {
     const { app } = window.netnote;
     const g = app.graph;
@@ -364,36 +365,53 @@ async function immersive(browser) {
     const dir = mid.clone().sub(eye).normalize();
     const q = new g.root.quaternion.constructor().setFromEuler(new g.root.rotation.constructor(Math.asin(dir.y) + 0.05, Math.atan2(-dir.x, -dir.z), 0, 'YXZ'));
     d.quaternion.set(q.x, q.y, q.z, q.w);
-    app.lensOverride = { centre: eye.clone().addScaledVector(dir, 0.24), radius: 0.022 };
+    // the hand down by your chest, the ring turned towards the pair
+    const centre = eye.clone().add(new V(0.12, -0.35, -0.3));
+    app.lensOverride = { centre, radius: 0.022, normal: mid.clone().sub(centre) };
     return row.pair;
   });
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(1500);
   const lensUp = await page.evaluate(() => {
     const { app } = window.netnote;
     return {
       on: app.lens.active,
       shown: app.hiddenLinks.group.visible,
+      beam: app.beam.shown,
       count: app.hiddenLinks.count,
       focus: app.lensFocus?.pair ?? null,
+      held: +(app.lensFocus?.held ?? 0).toFixed(2),
+      caption: app.lensCaption.sprite.visible,
       peek: app.graph.peek,
       connect: !!app.connect,
     };
   });
   check(
-    'holding a finger ring up to the eye shows the hidden links through it, and names the pair you look at',
-    !!lensPair && lensUp.on && lensUp.shown && lensUp.count > 0 && String(lensUp.focus) === String(lensPair) && lensUp.peek.length === 2,
+    'a finger ring held low casts a gold light that shows the hidden links where it falls, names the pair it rests on, and after a moment says why',
+    !!lensPair &&
+      lensUp.on &&
+      lensUp.beam &&
+      lensUp.shown &&
+      lensUp.count > 0 &&
+      String(lensUp.focus) === String(lensPair) &&
+      lensUp.peek.length === 2 &&
+      lensUp.held >= 0.5 &&
+      lensUp.caption,
     JSON.stringify({ lensPair, lensUp }),
   );
   await page.evaluate(() => {
     window.netnote.app.lensOverride = null;
   });
-  await page.waitForTimeout(800);
+  // the light goes out slowly, and what it showed fades with it
+  await page.waitForTimeout(250);
+  const fading = await page.evaluate(() => ({ beam: window.netnote.app.beam.shown, shown: window.netnote.app.hiddenLinks.group.visible }));
+  check('put down, the light fades out rather than vanishing', fading.beam && fading.shown, JSON.stringify(fading));
+  await page.waitForTimeout(2200);
   const lensDown = await page.evaluate(() => {
     const { app } = window.netnote;
     return { on: app.lens.active, shown: app.hiddenLinks.group.visible, pair: app.suggestPair, buttons: app.brain.speech?.buttons ?? [], peek: app.graph.peek };
   });
   check(
-    'lowering the lens keeps that pair lit and offers to connect it',
+    'lowering it keeps that pair lit and offers to connect it',
     !lensDown.on && !lensDown.shown && String(lensDown.pair) === String(lensPair) && lensDown.buttons.includes('connect') && !lensDown.peek.length,
     JSON.stringify(lensDown),
   );

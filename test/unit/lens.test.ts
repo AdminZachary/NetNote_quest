@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Vector3 } from '@iwsdk/core';
-import { cosToAxis, focusPair, LensGesture, lensView, ringFromJoints, spyglass } from '../../src/xr/interaction/lens';
+import { BEAM_HALF, beamView, cosToAxis, focusPair, LensGesture, ringFromJoints, spyglass } from '../../src/xr/interaction/lens';
 import { HiddenLinks, LensRim } from '../../src/xr/graph/hidden-links';
+import { LumenBeam } from '../../src/xr/graph/beam';
 
 const eye = new Vector3(0, 1.6, 0);
 const gaze = new Vector3(0, 0, -1);
@@ -39,40 +40,45 @@ describe('the finger ring', () => {
   });
 });
 
-describe('looking through the ring', () => {
-  const ring = { centre: new Vector3(0, 1.6, -0.25), radius: 0.018, normal: new Vector3(0, 0, 1) };
+describe('the light from the ring', () => {
+  const ring = { centre: new Vector3(0.1, 1.3, -0.35), radius: 0.018, normal: new Vector3(0, 0, 1) };
 
-  it('makes a cone from the eye through the hole, a little wider than the hole', () => {
-    const v = lensView(eye, gaze, ring)!;
+  it('shines from the ring, along the hole and away from you, in a soft cone', () => {
+    const v = beamView(eye, ring)!;
     expect(v).not.toBeNull();
-    expect(v.dir.z).toBeCloseTo(-1, 5);
-    const exact = Math.atan(0.018 / 0.25);
-    expect(v.half).toBeGreaterThan(exact);
+    expect(v.from.distanceTo(ring.centre)).toBeLessThan(1e-9);
+    expect(v.dir.z).toBeLessThan(-0.9); // away from you, whichever way the normal was read
+    expect(v.half).toBeCloseTo(BEAM_HALF, 9);
     expect(v.cosInner).toBeGreaterThan(v.cosOuter);
   });
 
-  it('only counts when held up in front of the eye and facing it', () => {
-    expect(lensView(eye, gaze, { ...ring, centre: new Vector3(0, 1.6, -0.7) })).toBeNull(); // arm's length
-    expect(lensView(eye, gaze, { ...ring, centre: new Vector3(0.3, 1.6, -0.1) })).toBeNull(); // off to the side
-    expect(lensView(eye, gaze, { ...ring, normal: new Vector3(1, 0, 0) })).toBeNull(); // edge on
-    expect(lensView(eye, gaze, { ...ring, normal: new Vector3(0, 0, -1) })).not.toBeNull(); // either side of the hand
+  it('works wherever the hand is held (no need to raise it to the eye), but not right at the face', () => {
+    expect(beamView(eye, { ...ring, centre: new Vector3(0.2, 1.1, -0.5) })).not.toBeNull(); // hand down at your side
+    expect(beamView(eye, { ...ring, normal: new Vector3(0, 0, -1) })!.dir.z).toBeLessThan(-0.9); // either side of the hand
+    expect(beamView(eye, { ...ring, centre: new Vector3(0, 1.6, -0.05) })).toBeNull(); // at the eye
   });
 
-  it('a controller held up with the grip pressed is a spyglass', () => {
+  it('is not made by a pinch held side on, the way you point at something', () => {
+    expect(beamView(eye, ring, gaze)).not.toBeNull(); // the ring faces out the way you look
+    expect(beamView(eye, { ...ring, normal: new Vector3(1, 0, 0) }, gaze)).toBeNull(); // its loop side on
+    expect(beamView(eye, { ...ring, normal: new Vector3(0.85, 0, -0.53) }, gaze)).toBeNull(); // turned well aside
+  });
+
+  it('a controller held up near your face with the grip pressed is a small lamp', () => {
     expect(spyglass(eye, gaze, new Vector3(0, 1.58, -0.15))).not.toBeNull();
     expect(spyglass(eye, gaze, new Vector3(0, 1.0, -0.4))).toBeNull();
   });
 
-  it('picks the hidden pair whose thread passes closest to the middle', () => {
-    const v = lensView(eye, gaze, ring)!;
+  it('picks the hidden pair whose thread passes closest to the middle of the light', () => {
+    const v = beamView(eye, { ...ring, centre: new Vector3(0, 1.6, -0.25) })!;
     const pairs = [
-      { a: new Vector3(-1, 2.2, -2), b: new Vector3(1, 2.2, -2) }, // well above the view
+      { a: new Vector3(-1, 2.6, -2), b: new Vector3(1, 2.6, -2) }, // well above the light
       { a: new Vector3(-0.3, 1.62, -2), b: new Vector3(0.3, 1.65, -2) }, // straight through it
-      { a: new Vector3(-0.3, 1.5, -2), b: new Vector3(0.3, 1.52, -2) }, // near the edge
+      { a: new Vector3(-0.3, 1.3, -2), b: new Vector3(0.3, 1.32, -2) }, // near the edge
     ];
-    expect(focusPair(eye, v, pairs)).toBe(1);
-    expect(focusPair(eye, v, [pairs[0]!])).toBe(-1);
-    expect(cosToAxis(eye, v.dir, new Vector3(0, 1.6, -3))).toBeCloseTo(1, 6);
+    expect(focusPair(v, pairs)).toBe(1);
+    expect(focusPair(v, [pairs[0]!])).toBe(-1);
+    expect(cosToAxis(v.from, v.dir, new Vector3(0, 1.6, -3))).toBeCloseTo(1, 6);
   });
 });
 
@@ -81,9 +87,11 @@ describe('holding the gesture', () => {
 
   it('comes up after a steady moment, ignores a one-frame slip, and goes down when you let go', () => {
     const g = new LensGesture();
-    expect(g.update(ring, 1 / 72)).toBe(false); // passing your hand by your face does nothing
-    for (let i = 0; i < 10; i++) g.update(ring, 1 / 72);
+    expect(g.update(ring, 1 / 72)).toBe(false); // passing your hand by does nothing
+    expect(g.charge).toBeGreaterThan(0); // but the light starts gathering on the ring
+    for (let i = 0; i < 20; i++) g.update(ring, 1 / 72);
     expect(g.active).toBe(true);
+    expect(g.charge).toBe(1);
     expect(g.update(null, 1 / 72)).toBe(true); // a finger slips for a frame
     expect(g.update(ring, 1 / 72)).toBe(true);
     for (let i = 0; i < 20; i++) g.update(null, 1 / 72);
@@ -127,5 +135,38 @@ describe('the hidden threads', () => {
     expect(n.z).toBeGreaterThan(0.99);
     rim.place(new Vector3(0, 1.6, -0.25), 0.018, eye, 0, 0);
     expect(rim.mesh.visible).toBe(false);
+  });
+});
+
+describe('the light itself', () => {
+  const ring = { centre: new Vector3(0.1, 1.3, -0.35), radius: 0.018 };
+  const beam = { from: ring.centre, dir: new Vector3(0, 0.2, -1).normalize(), half: BEAM_HALF };
+
+  it('gathers on the ring first, then shines along the beam; nothing is drawn while it is off', () => {
+    const b = new LumenBeam();
+    b.update(null, 0, 0, null, 0, eye, 1 / 72, false);
+    expect(b.shown).toBe(false);
+    b.update(null, 0, 0, ring, 0.5, eye, 1 / 72, false); // the ring is being made
+    expect(b.shown).toBe(true);
+    b.update(beam, 1, 0, ring, 1, eye, 1 / 72, false);
+    expect(b.shown).toBe(true);
+    const cone = b.group.children[0]!;
+    expect(cone.position.distanceTo(ring.centre)).toBeLessThan(1e-9);
+    expect(new Vector3(0, 1, 0).applyQuaternion(cone.quaternion).dot(beam.dir)).toBeGreaterThan(0.999);
+    for (const o of b.group.children) expect((o as unknown as { raycast: () => void }).raycast.toString()).toMatch(/\{\s*\}/);
+    b.dispose();
+  });
+});
+
+describe('a pair the light rested on', () => {
+  it('stays shown a moment after the light has gone', () => {
+    const h = new HiddenLinks();
+    const pos = [new Vector3(0, 0, 0), new Vector3(1, 0, 0)];
+    h.set([[0, 1]]);
+    h.update(pos, eye, gaze, 0.99, 0.995, 0, -1, 1 / 72, false, 0, 0.5);
+    expect(h.group.visible).toBe(true);
+    h.update(pos, eye, gaze, 0.99, 0.995, 0, -1, 1 / 72, false, 0, 0);
+    expect(h.group.visible).toBe(false);
+    h.dispose();
   });
 });
