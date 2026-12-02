@@ -32,7 +32,6 @@ import {
   type Object3D,
   type World,
   outlineMaterial,
-  Euler,
 } from '@iwsdk/core';
 import { relatedFor } from '../core/insights/engine';
 import { bounds, layoutGraph, type LayoutNode } from '../core/layout/force';
@@ -78,8 +77,24 @@ import {
 } from './wall/wall-geometry';
 import { WallView, type Ribbon } from './wall/wall-view';
 import { TAG_H, WallTag } from './wall/wall-tag';
+import { CHIP_H, PileChip } from './wall/pile-chip';
 import { WallBar } from './wall/wall-bar';
-import { Decks, easeInOutCubic, easeOutBack, FLIP_SECONDS, flipPath, flipTilt, SNAP_SECONDS, snapTo, stackSlot, type CardPose, type Snap } from './cards/stack';
+import {
+  Decks,
+  easeOutBack,
+  easeOutQuint,
+  fanSlot,
+  FLIP_SECONDS,
+  flipPath,
+  onTopOf,
+  SHARP_TOP,
+  SNAP_SECONDS,
+  snapTo,
+  spreadSlot,
+  stackSlot,
+  type CardPose,
+  type Snap,
+} from './cards/stack';
 import { HANDLE_SPOT, moveWall, WallHandle } from './wall/wall-handle';
 import { Territories } from './overview/territories';
 import { MiniMap, MINI_R } from './overview/minimap';
@@ -297,6 +312,19 @@ export class NetNoteApp {
   private zoom = new Map<NoteCard, WallZoom>();
   private hoveredCards = new Set<NoteCard>();
   private tags: WallTag[] = [];
+  /** piles on the wall (top card first); all of a pile's cards share one wall spot */
+  readonly wallPiles = new Decks<NoteCard>();
+  /** the pile spread out into a row (one at a time); the others hang folded into a fan */
+  private openPile: { cards: NoteCard[] } | null = null;
+  /** a folded pile that a pointer went down on (it spreads out when let go) */
+  private pilePick: { pointerId: number; card: NoteCard } | null = null;
+  /** when a pile was last spread or folded (the pinch that did it presses nothing on a card) */
+  private pileTapAt = 0;
+  /** each pile card's roll in its fan, eased */
+  private pileRoll = new Map<NoteCard, number>();
+  /** the tab under each pile */
+  private pileChips: PileChip[] = [];
+  private pileTop = new Map<PileChip, NoteCard>();
   private clusterCache = new Map<string, ClusterInfo>();
   private wallSig = '';
   private wallLoaded = false;
@@ -369,6 +397,16 @@ export class NetNoteApp {
       if (performance.now() - detachedToast < 4000) return;
       detachedToast = performance.now();
       this.toast(t().kbDetached);
+    };
+    // the headset keyboard has taken back all it typed: its Backspace goes no further, ⌫ on the panel does
+    let bufferToast = 0;
+    this.input.onBufferEmptied = () => {
+      if (!this.world.session) return;
+      if (this.editor.mesh.visible) this.editor.lightBack();
+      else if (performance.now() - bufferToast > 20000) {
+        bufferToast = performance.now();
+        this.toast(t().kbBufferOut);
+      }
     };
     // a fingertip press on a panel button: a soft click where you touched it (hands have no motor)
     Surface.onPress = (_s, kind, at) => {
@@ -764,7 +802,18 @@ export class NetNoteApp {
     this.updateDecks(dt, reduced);
     this.materializer.update();
     this.shatter.update();
-    for (const s of [this.dock, this.tools, this.composer, this.editor, this.search, this.insightsPanel, this.wallBar, ...this.cards, ...this.tags]) {
+    for (const s of [
+      this.dock,
+      this.tools,
+      this.composer,
+      this.editor,
+      this.search,
+      this.insightsPanel,
+      this.wallBar,
+      ...this.cards,
+      ...this.tags,
+      ...this.pileChips,
+    ]) {
       s.update();
       s.tickGlass(dt, reduced);
     }
@@ -1153,6 +1202,8 @@ export class NetNoteApp {
     this.moved.delete(c);
     this.decks.remove(c);
     this.cardTween.delete(c);
+    this.wallPiles.remove(c);
+    this.pileRoll.delete(c);
     this.hoveredCards.delete(c);
     this.zoom.delete(c);
     this.motion.delete(c);
@@ -1201,6 +1252,8 @@ export class NetNoteApp {
     // a card behind in a deck only comes to the front; the tap that brought it does nothing more
     if (this.decks.isBehind(card)) return;
     if (this.fronted?.card === card && performance.now() - this.fronted.at < 350) return;
+    // a folded pile on the wall only spreads out; the pinch that spread or folded it presses nothing
+    if (this.pileFolded(card) || (this.wallPiles.of(card) && performance.now() - this.pileTapAt < 350)) return;
     if (id !== 'path') this.stopAutoTour();
     switch (id) {
       case 'close':
@@ -1278,12 +1331,18 @@ export class NetNoteApp {
         this.deckPick = { pointerId: e.pointerId, card: s };
         return;
       }
+      // a folded pile on the wall: a pinch anywhere on it spreads it out
+      if (s instanceof NoteCard && this.pileFolded(s)) {
+        this.pilePick = { pointerId: e.pointerId, card: s };
+        return;
+      }
       // the top strip is the handle (taller on the wall, where cards hang at half size)
       if (!e.uv || e.uv.y < (s instanceof NoteCard && this.onWall.has(s) ? 0.8 : 0.9)) return;
-      // taking the front card of a deck takes it off the deck
+      // taking the front card of a deck takes it off the deck (and a card of a spread pile, off the pile)
       if (s instanceof NoteCard) {
         this.decks.remove(s);
         this.cardTween.delete(s);
+        this.wallPiles.remove(s);
       }
       const origin = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
       this.panelDrag = {
@@ -1301,6 +1360,12 @@ export class NetNoteApp {
       if (this.panelDrag?.pointerId === e.pointerId) this.lastPointer.set(e.pointerId, e);
     });
     m.addEventListener('pointerup', (e) => {
+      if (this.pilePick?.pointerId === e.pointerId) {
+        const c = this.pilePick.card;
+        this.pilePick = null;
+        if (c === s) this.spreadPile(c);
+        return;
+      }
       if (this.deckPick?.pointerId === e.pointerId) {
         const c = this.deckPick.card;
         this.deckPick = null;
@@ -1761,6 +1826,7 @@ export class NetNoteApp {
     this.moved.delete(card);
     this.decks.remove(card);
     this.cardTween.delete(card);
+    this.wallPiles.remove(card);
     this.showCard(path, card);
     this.wallChanged();
     this.tourDone('wall');
@@ -1771,6 +1837,8 @@ export class NetNoteApp {
   /** Take a card off the wall: it becomes a pinned card on the reading shelf. */
   private takeDown(card: NoteCard): void {
     if (!card.path || !this.onWall.delete(card)) return;
+    this.wallPiles.remove(card);
+    this.pileRoll.delete(card);
     this.zoom.delete(card);
     card.mesh.scale.setScalar(1);
     this.pinned.add(card.path);
@@ -1783,6 +1851,12 @@ export class NetNoteApp {
   private dropCard(card: NoteCard): void {
     const s = this.locateOnWall(card.mesh.position);
     if (this.wallGeo.inZone(s)) {
+      // right on top of a card hanging there: the two make a pile
+      const under = this.wallCardUnder(card, s);
+      if (under) {
+        this.pileOnWall(card, under);
+        return;
+      }
       if (this.onWall.has(card)) {
         this.onWall.set(card, this.wallGeo.settle(s, this.wallSpots(card)));
         this.moved.delete(card);
@@ -1791,6 +1865,8 @@ export class NetNoteApp {
     } else if (this.onWall.has(card)) {
       // pulled off the wall: it stays where you left it, pinned
       this.onWall.delete(card);
+      this.wallPiles.remove(card);
+      this.pileRoll.delete(card);
       card.mesh.scale.setScalar(1);
       if (card.path) this.pinned.add(card.path);
       this.moved.add(card);
@@ -1864,7 +1940,7 @@ export class NetNoteApp {
     }
   }
 
-  /** A card behind in a deck is drawn out, rises over the deck and comes down in front. */
+  /** A card behind in a deck glides forward into the front place; the one in front settles back. */
   bringToFront(card: NoteCard): void {
     if (!this.decks.front(card)) return;
     this.cardTween.set(card, {
@@ -1883,6 +1959,9 @@ export class NetNoteApp {
   /** Decks keep their order (the ones behind glide back into their slots), and tweens play out. */
   private updateDecks(dt: number, reduced: boolean): void {
     const now = performance.now();
+    // the cards behind in a deck are blurred (only their title strip stays sharp); the one coming
+    // forward clears at once
+    for (const c of this.cards) c.setBlurred(this.decks.isBehind(c) && this.cardTween.get(c)?.kind !== 'flip', SHARP_TOP);
     const k = reduced ? 1 : follow(MOTION.glide * 1.6, dt);
     for (const d of this.decks.decks) {
       d.cards.forEach((c, i) => {
@@ -1907,14 +1986,12 @@ export class NetNoteApp {
         c.mesh.quaternion.copy(tw.fromQ).slerp(tw.to.q, Math.min(1, e));
         c.mesh.scale.setScalar(tw.fromScale + (1 - tw.fromScale) * Math.min(1, e));
       } else {
-        const e = done ? 1 : easeInOutCubic(t);
+        const e = done ? 1 : easeOutQuint(t);
         flipPath(tw.from, tw.to.p, tw.to, c.heightM, e, c.mesh.position);
-        const tilt = flipTilt(e);
         c.mesh.quaternion.copy(tw.fromQ).slerp(tw.to.q, e);
-        c.mesh.quaternion.multiply(new Quaternion().setFromEuler(new Euler(tilt.x, 0, tilt.z)));
         c.mesh.scale.setScalar(tw.fromScale + (1 - tw.fromScale) * e);
         c.mesh.material.opacity += (1 - c.mesh.material.opacity) * Math.min(1, e * 1.5);
-        c.mesh.renderOrder = 14; // over the deck while it is drawn out
+        c.mesh.renderOrder = 14; // in front of the deck while it comes forward
       }
       c.mesh.material.transparent = true;
       if (done) {
@@ -1926,6 +2003,114 @@ export class NetNoteApp {
         }
       }
     }
+  }
+
+  // ---------- piles on the wall ----------
+
+  /** Is `c` in a pile on the wall that hangs folded (fanned)? */
+  pileFolded(c: NoteCard): boolean {
+    const d = this.wallPiles.of(c);
+    return !!d && d !== this.openPile;
+  }
+
+  /** The card hanging on the wall that a card let go at `s` lands right on top of, if any. */
+  private wallCardUnder(card: NoteCard, s: WallSpot): NoteCard | null {
+    let best: NoteCard | null = null;
+    let bestD = Infinity;
+    for (const [o, sp] of this.onWall) {
+      if (o === card || !onTopOf(s, sp, this.wallGeo.cw, this.wallGeo.ch, this.wallGeo.radius)) continue;
+      const d = Math.abs(s.az - sp.az) + Math.abs(s.h - sp.h) * 100;
+      if (d < bestD) {
+        best = o;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  /** Put `card` on top of the pile `under` is in (a new pile with it if none), on the wall. */
+  pileOnWall(card: NoteCard, under: NoteCard): void {
+    const path = card.path;
+    const spot = this.onWall.get(under);
+    if (!path || !spot) return;
+    if (!this.onWall.has(card) && [...this.onWall.keys()].some((c) => c !== card && c.path === path)) {
+      this.putOnWall(card); // already on the wall: shows where
+      return;
+    }
+    const fresh = !this.onWall.has(card);
+    this.onWall.set(card, { az: spot.az, h: spot.h });
+    this.pinned.delete(path);
+    this.moved.delete(card);
+    this.decks.remove(card);
+    this.cardTween.delete(card);
+    this.zoomOf(card).want = false;
+    this.wallPiles.put(card, under, { p: new Vector3(), q: new Quaternion() });
+    if (fresh) this.showCard(path, card);
+    this.sound.play('pin', card.mesh.position, this.world.session);
+    this.wallChanged();
+    this.tourDone('wall');
+  }
+
+  /** Spread a folded pile out into a row (any other spread pile folds back). */
+  spreadPile(c: NoteCard): void {
+    const d = this.wallPiles.of(c);
+    if (!d || d === this.openPile) return;
+    this.openPile = d;
+    this.pileTapAt = performance.now();
+    this.sound.play('whoosh', c.mesh.position, this.world.session);
+  }
+
+  /** Fold the spread pile back into its fan. */
+  foldPile(): void {
+    if (!this.openPile) return;
+    const c = this.openPile.cards[0];
+    this.openPile = null;
+    this.pileTapAt = performance.now();
+    for (const x of c ? (this.wallPiles.of(c)?.cards ?? []) : []) this.zoomOf(x).want = false;
+    if (c) this.sound.play('select', c.mesh.position, this.world.session);
+  }
+
+  /** Where a wall card hangs when it is in a pile: fanned, or in the row of a spread pile. */
+  private pileSlot(c: NoteCard): (ReturnType<typeof fanSlot> & { folded: boolean; i: number; n: number }) | null {
+    const d = this.wallPiles.of(c);
+    if (!d) return null;
+    const i = d.cards.indexOf(c);
+    const n = d.cards.length;
+    const folded = d !== this.openPile;
+    const g = this.wallGeo;
+    return { ...(folded ? fanSlot(i, n, g.ch, g.radius) : spreadSlot(i, n, g.cw, g.radius)), folded, i, n };
+  }
+
+  /** The tab under each pile: how many cards, spread / fold. */
+  private updatePileChips(lookAt: Vector3): void {
+    if (this.openPile && !this.wallPiles.decks.includes(this.openPile as never)) this.openPile = null;
+    const piles = this.wallPiles.decks.filter((d) => d.cards.every((c) => this.onWall.has(c)));
+    while (this.pileChips.length < piles.length) {
+      const chip = new PileChip();
+      chip.onAction = () => {
+        const top = this.pileTop.get(chip);
+        const d = top ? this.wallPiles.of(top) : undefined;
+        if (!top || !d) return;
+        if (d === this.openPile) this.foldPile();
+        else this.spreadPile(top);
+      };
+      this.register(chip.mesh, false);
+      this.pileChips.push(chip);
+    }
+    this.pileChips.forEach((chip, k) => {
+      const d = piles[k];
+      const spot = d ? this.onWall.get(d.cards[0]!) : undefined;
+      chip.mesh.visible = !!spot && !!d?.cards[0]?.mesh.visible;
+      if (!d || !spot) return;
+      this.pileTop.set(chip, d.cards[0]!);
+      const open = d === this.openPile;
+      chip.set(d.cards.length, open);
+      const h = spot.h - this.wallGeo.ch / 2 - (open ? 0.03 : 0.07) - CHIP_H / 2;
+      const pose = this.wallGeo.pose(this.wall.origin, this.wall.yaw, { az: spot.az, h }, 0, open ? 0.12 : 0.02);
+      chip.mesh.position.set(pose.x, pose.y, pose.z);
+      faceTowards(chip.mesh, lookAt);
+      chip.mesh.renderOrder = 12;
+    });
   }
 
   /** Bring a note into a wall group (a missing piece, or an answer you just wrote). */
@@ -1954,9 +2139,14 @@ export class NetNoteApp {
     const lookAt = new Vector3(this.wall.origin.x, this.wall.origin.y + 0.05, this.wall.origin.z);
     for (const [c, spot] of this.onWall) {
       if (c === carrying) continue;
+      const pile = this.pileSlot(c);
       // a card you keep pointing at comes forward to reading size; it goes back when you look away
+      // (not in a folded pile: pointing at one of its cards only lifts it a little, as in a hand)
       const z = this.zoomOf(c);
-      if (this.hoveredCards.has(c)) {
+      if (pile?.folded) {
+        z.want = false;
+        z.hoverAt = z.leaveAt = 0;
+      } else if (this.hoveredCards.has(c)) {
         z.leaveAt = 0;
         z.hoverAt ||= now;
         if (now - z.hoverAt > 280) z.want = true;
@@ -1971,12 +2161,22 @@ export class NetNoteApp {
         }
       }
       z.z += ((z.want ? 1 : 0) - z.z) * Math.min(1, dt * 8);
-      const pose = this.wallGeo.pose(this.wall.origin, this.wall.yaw, spot, z.z);
-      c.mesh.position.lerp(tmp.set(pose.x, pose.y, pose.z), Math.min(1, dt * 12));
-      c.mesh.scale.setScalar(c.mesh.scale.x + (pose.scale - c.mesh.scale.x) * Math.min(1, dt * 12));
-      c.mesh.renderOrder = z.z > 0.05 ? 12 : 10;
+      const lift = pile?.folded && this.hoveredCards.has(c) ? 1 : 0;
+      const at = pile ? { az: spot.az + pile.daz, h: spot.h + pile.dh + 0.035 * lift } : spot;
+      const pose = this.wallGeo.pose(this.wall.origin, this.wall.yaw, at, z.z, (pile?.dr ?? 0) + 0.02 * lift);
+      // a pile spreads out and folds back a little more slowly than a card follows the wall
+      const k = Math.min(1, dt * (pile ? 9 : 12));
+      c.mesh.position.lerp(tmp.set(pose.x, pose.y, pose.z), k);
+      c.mesh.scale.setScalar(c.mesh.scale.x + (pose.scale - c.mesh.scale.x) * k);
+      c.mesh.renderOrder = z.z > 0.05 ? 12.5 : pile ? (pile.folded ? 10 + (pile.n - pile.i) * 0.02 : 12) : 10;
       faceTowards(c.mesh, lookAt);
+      const roll = (this.pileRoll.get(c) ?? 0) + ((pile?.roll ?? 0) - (this.pileRoll.get(c) ?? 0)) * k;
+      if (Math.abs(roll) > 1e-4) {
+        this.pileRoll.set(c, roll);
+        c.mesh.rotateZ(roll);
+      } else this.pileRoll.delete(c);
     }
+    this.updatePileChips(lookAt);
     const version = this.library.vault?.version ?? 0;
     const sig = [...this.onWall].map(([c, s]) => `${c.path}@${s.az.toFixed(1)},${s.h.toFixed(2)}`).join('|') + '#' + version;
     if (sig !== this.wallSig) {
@@ -2056,7 +2256,19 @@ export class NetNoteApp {
     this.wallSig = '';
     if (!this.wallLoaded || this.wallSwitching) return;
     const w = this.walls[this.wallIdx];
-    if (w) w.cards = [...this.onWall].filter(([c]) => c.path).map(([c, sp]) => ({ path: c.path!, az: +sp.az.toFixed(2), h: +sp.h.toFixed(3) }));
+    // a pile is saved top card first (its cards share one spot: that is what makes it a pile again)
+    const items = [...this.onWall].filter(([c]) => c.path);
+    const rank = new Map(items.map(([c], i) => [c, i]));
+    const key = (c: NoteCard): [number, number] => {
+      const d = this.wallPiles.of(c);
+      return d ? [Math.min(...d.cards.map((x) => rank.get(x) ?? Infinity)), d.cards.indexOf(c)] : [rank.get(c)!, 0];
+    };
+    items.sort(([a], [b]) => {
+      const [ga, ia] = key(a);
+      const [gb, ib] = key(b);
+      return ga - gb || ia - ib;
+    });
+    if (w) w.cards = items.map(([c, sp]) => ({ path: c.path!, az: +sp.az.toFixed(2), h: +sp.h.toFixed(3) }));
     if (this.wallSaveTimer) clearTimeout(this.wallSaveTimer);
     this.wallSaveTimer = setTimeout(() => {
       const state: SavedWalls = { active: this.walls[this.wallIdx]?.id ?? '', walls: this.walls };
@@ -2085,6 +2297,9 @@ export class NetNoteApp {
   /** Take the open wall's cards down (quietly) and hang wall `i`'s. */
   private hangWall(i: number): void {
     this.wallSwitching = true;
+    this.wallPiles.clear();
+    this.openPile = null;
+    this.pileRoll.clear();
     for (const c of [...this.onWall.keys()]) {
       this.onWall.delete(c);
       const k = this.cards.indexOf(c);
@@ -2105,6 +2320,20 @@ export class NetNoteApp {
       const pose = this.wallGeo.pose(this.wall.origin, this.wall.yaw, this.onWall.get(card)!);
       card.mesh.position.set(pose.x, pose.y, pose.z);
       card.mesh.scale.setScalar(pose.scale);
+    }
+    // cards saved at the very same spot are a pile (saved top card first)
+    const groups: NoteCard[][] = [];
+    for (const [c, sp] of this.onWall) {
+      const g = groups.find((x) => {
+        const o = this.onWall.get(x[0]!)!;
+        return Math.abs(o.az - sp.az) < 0.02 && Math.abs(o.h - sp.h) < 0.002;
+      });
+      if (g) g.push(c);
+      else groups.push([c]);
+    }
+    for (const g of groups) {
+      const bottom = g[g.length - 1]!;
+      for (let k = g.length - 2; k >= 0; k--) this.wallPiles.put(g[k]!, bottom, { p: new Vector3(), q: new Quaternion() });
     }
     this.wallSwitching = false;
     this.wallBarConfirm = false;

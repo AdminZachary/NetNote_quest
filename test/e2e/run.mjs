@@ -525,7 +525,8 @@ async function immersive(browser) {
     };
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     const steps = [];
-    // a Backspace counts once the field stays empty for a moment
+    // the field emptied with nothing typed is never a Backspace (the keyboard's own Backspace sends
+    // nothing at all once it has nothing of its own left; seen on the device)
     write('');
     await wait(400);
     steps.push(a.input.text);
@@ -559,10 +560,10 @@ async function immersive(browser) {
     return { kind, steps };
   });
   check(
-    'headset keyboard: Backspace removes old text even with nothing typed yet, typing goes in at the cursor and never deletes',
+    'headset keyboard: an emptied field never deletes old text, typing goes in at the cursor, the panel ⌫ deletes',
     back.kind === 'INPUT:text' &&
       back.steps.join('|') ===
-        'Walking help|Walking hel|Walking hels|Walking hels!|Walking hels|Walking hel|Walking he|Walking h|Walking hx|Walking h|Walking hy',
+        'Walking helps|Walking helps|Walking helpss|Walking helpss!|Walking helpss|Walking helps|Walking helps|Walking help|Walking helpx|Walking help|Walking helpy',
     JSON.stringify(back),
   );
   // the keyboard came up without a real focus (seen on the device): its keys only empty the field and
@@ -607,17 +608,24 @@ async function immersive(browser) {
     const typed = a.input.text;
     a.onEditor('right');
     const caret = a.input.caret;
+    // the keyboard takes its letter back: it has nothing of its own left, so ⌫ on the panel lights up
+    const litBefore = a.editor.backLit;
+    f.value = '';
+    f.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 30));
+    const lit = a.editor.backLit;
     a.closeEditor();
-    return { before, typed, caret };
+    return { before, typed, caret, litBefore, lit };
   });
   check(
     'editing existing text: ← moves the cursor, ⌫ deletes there and typing goes in there',
     ed.before.length > 4 && ed.typed === ed.before.slice(0, 2) + 'Z' + ed.before.slice(3) && ed.caret === 4,
     JSON.stringify({ typed: ed.typed.slice(0, 20), before: ed.before.slice(0, 20), caret: ed.caret }),
   );
+  check('the headset keyboard has taken back all it typed: the panel ⌫ lights up to delete further', !ed.litBefore && ed.lit, JSON.stringify(ed));
   // The Quest system keyboard, played back as the device logs show it: it keeps its own buffer and
   // on every key clears the field and writes the whole buffer (cursor reported at 0); a Backspace with
-  // its buffer empty clears the field; an EMPTY field gets nothing from it. Keys come every 50 ms
+  // its buffer empty sends nothing at all, not even a key-down. Keys come every 50 ms
   // (a held Backspace repeats that fast).
   const quest = await page.evaluate(async () => {
     const a = window.netnote.app;
@@ -645,7 +653,7 @@ async function immersive(browser) {
         buf = buf.slice(0, -1);
         write('');
         if (buf) write(buf);
-      } else if (f.value !== '') write('');
+      }
       await wait(50);
       return `${a.input.text}@${a.input.caret}`;
     };
@@ -656,9 +664,9 @@ async function immersive(browser) {
     return steps;
   });
   check(
-    'Quest keyboard played back: spaces move the cursor, a held Backspace deletes what it typed and then on into the note, every repeat',
+    'Quest keyboard played back: spaces move the cursor, a held Backspace takes back what it typed and nothing of the note, late letters never delete',
     quest.join('|') ===
-      'Walking helps @14|Walking helps  @15|Walking helps  x@16|Walking helps  @15|Walking helps @14|Walking helps@13|Walking help@12|Walking hel@11|Walking he@10|Walking h@9|Walking hy@10',
+      'Walking helps @14|Walking helps  @15|Walking helps  x@16|Walking helps  @15|Walking helps @14|Walking helps@13|Walking helps@13|Walking helps@13|Walking helps@13|Walking helps@13|Walking helpsy@14',
     quest.join('|'),
   );
   // Every one-line field (Find, a new name, a wall's name, a link's reason): the headset keyboard
@@ -937,23 +945,35 @@ async function cardsInAir(browser) {
     const behind = local(d, a.mesh.position);
     const dimmed = a.mesh.material.opacity;
     const aScale = a.mesh.scale.x;
+    // the cards behind are blurred (a blurred copy of the card on the panel), the front one is not
+    const blurOf = (x) => x.blurred && x.mesh.material.map.image !== x.canvas;
+    const blur = { behind: blurOf(a) && blurOf(c), front: blurOf(d) };
     // a button on a card behind does nothing (only bringing it to the front does)
     app.onCard(c, 'close');
     const stillOpen = app.cards.includes(c);
     // bring A (at the back) to the front: drawn up out of the deck, then down in front
     const slotY = local(d, a.mesh.position).y;
     app.bringToFront(a);
-    // halfway through (the clock is set there, so a slow test browser cannot miss the moment)
+    // early in the move, where it passes in front (the clock is set there, so a slow test browser
+    // cannot miss the moment)
     const tw = app.cardTween.get(a);
-    tw.t0 = performance.now() - 250;
+    tw.t0 = performance.now() - 60;
     app.updateDecks(0, false);
-    const tNow = (performance.now() - tw.t0) / 500;
+    const tNow = (performance.now() - tw.t0) / 420;
     const midY = local(d, a.mesh.position).y;
+    const base = app.decks.of(a).base;
+    const midZ = a.mesh.position.clone().sub(base.p).applyQuaternion(base.q.clone().invert()).z;
+    const midBlur = blurOf(a);
     await wait(900);
     const after = app.decks.of(a)?.cards.map((x) => x.path);
     const front = app.decks.of(a).base.p.distanceTo(a.mesh.position);
     const dBehind = local(a, d.mesh.position);
+    const blurAfter = { a: blurOf(a), d: blurOf(d) };
     return {
+      blur,
+      midZ,
+      midBlur,
+      blurAfter,
       kept,
       pulling,
       side: [side.x, side.y, side.z],
@@ -986,15 +1006,33 @@ async function cardsInAir(browser) {
     JSON.stringify({ deck: r.deck, behind: r.behind, scale: r.aScale, dim: r.dimmed }),
   );
   check('a button on a card behind in a deck does nothing', r.stillOpen);
+  check('the cards behind in a deck are blurred, the front one is sharp', r.blur.behind && !r.blur.front, JSON.stringify(r.blur));
   check(
-    'picking a card behind draws it out over the deck and brings it to the front; the front one sinks back',
-    r.midY > r.slotY + r.h * 0.3 &&
+    'picking a card behind: it glides forward into the front place (no lift, a little in front of the deck, sharp at once); the front one settles back, blurred',
+    r.midY <= r.slotY + 0.002 &&
+      r.midY > -0.002 &&
+      r.midZ > 0.01 &&
+      !r.midBlur &&
+      !r.blurAfter.a &&
+      r.blurAfter.d &&
       r.after?.join() === 'Sleep.md,Habits.md,Caffeine.md' &&
       r.front < 0.005 &&
       r.dBehind[0] > 0.02 &&
       r.dBehind[1] < -0.02 &&
       r.selected === 'Sleep.md',
-    JSON.stringify({ h: r.h, slotY: r.slotY, midY: r.midY, tNow: r.tNow, after: r.after, front: r.front, dBehind: r.dBehind, selected: r.selected }),
+    JSON.stringify({
+      h: r.h,
+      slotY: r.slotY,
+      midY: r.midY,
+      midZ: r.midZ,
+      midBlur: r.midBlur,
+      blurAfter: r.blurAfter,
+      tNow: r.tNow,
+      after: r.after,
+      front: r.front,
+      dBehind: r.dBehind,
+      selected: r.selected,
+    }),
   );
   // with the hand: point at the title strip that shows of the card at the back, and pinch
   const strip = await page.evaluate(() => {
@@ -1020,6 +1058,140 @@ async function cardsInAir(browser) {
     'clicking the title strip of a card at the back brings it to the front',
     clicked?.[0] === strip.path && clicked.length === 3,
     JSON.stringify({ strip, clicked }),
+  );
+  // piles on the wall: let a card go right on top of one hanging there, then another
+  const pile = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    for (const c of [...app.cards]) app.closeCard(c);
+    await wait(300);
+    const open = async (path) => {
+      app.select(path);
+      await wait(400);
+      return app.cards.find((c) => c.path === path && !app.onWall.has(c));
+    };
+    const x = await open('Sleep.md');
+    app.putOnWall(x);
+    await wait(300);
+    const spot = app.onWall.get(x);
+    const g = app.wallGeo;
+    const dropOn = async (path, daz, dh) => {
+      const c = await open(path);
+      const pose = g.pose(app.wall.origin, app.wall.yaw, { az: spot.az + daz, h: spot.h + dh });
+      c.mesh.position.set(pose.x, pose.y, pose.z);
+      app.dropCard(c);
+      return c;
+    };
+    const y = await dropOn('Memory.md', 1.5, 0.03);
+    const z = await dropOn('Caffeine.md', -1, -0.02);
+    await wait(1200);
+    const order = app.wallPiles.of(x)?.cards.map((c) => c.path);
+    const where = (c) => app.locateOnWall(c.mesh.position);
+    // roll: the card's up direction leaning sideways (positive = leaning left)
+    const roll = (c) => {
+      const up = new c.mesh.position.constructor(0, 1, 0).applyQuaternion(c.mesh.quaternion);
+      const right = new c.mesh.position.constructor(1, 0, 0).applyQuaternion(c.mesh.quaternion);
+      return Math.atan2(-up.dot(new c.mesh.position.constructor(right.x, 0, right.z).normalize()), up.y);
+    };
+    const fan = [z, y, x].map((c) => ({ az: where(c).az, r: where(c).r, roll: roll(c) }));
+    const sameSpot = [y, z].every((c) => app.onWall.get(c).az === spot.az && app.onWall.get(c).h === spot.h);
+    const chip = app.pileChips.find((k) => k.mesh.visible);
+    const chipLabel = chip ? { count: chip.count, open: chip.open } : null;
+    // a button on a folded pile card does nothing
+    app.onCard(z, 'wall');
+    const stillOnWall = app.onWall.has(z);
+    // point the hand at the top card of the fan and pinch: the pile spreads out
+    const target = z.mesh.position.clone();
+    const V = target.constructor;
+    const Q = z.mesh.quaternion.constructor;
+    const hand = window.IWER_DEVICE.hands.right;
+    const from = new V(-0.1, 1.35, -0.2);
+    hand.position.set(from.x, from.y, from.z);
+    const q = new Q().setFromUnitVectors(new V(0, 0, -1), target.clone().sub(from).normalize());
+    hand.quaternion.set(q.x, q.y, q.z, q.w);
+    return { order, fan, sameSpot, chipLabel, stillOnWall, cw: g.cw, R: g.radius };
+  });
+  check(
+    'let go right on a card on the wall, it goes on a pile with it (top card last let go), all at one spot',
+    pile.order?.join() === 'Caffeine.md,Memory.md,Sleep.md' && pile.sameSpot,
+    JSON.stringify(pile),
+  );
+  check(
+    'a pile on the wall hangs folded like a hand of cards: fanned left to right, rolled outwards, with a tab saying how many',
+    pile.fan[0].az > pile.fan[1].az + 2 &&
+      pile.fan[1].az > pile.fan[2].az + 2 &&
+      pile.fan[0].roll < -0.05 &&
+      pile.fan[2].roll > 0.05 &&
+      Math.abs(pile.fan[1].roll) < 0.02 &&
+      pile.chipLabel?.count === 3 &&
+      !pile.chipLabel.open &&
+      pile.stillOnWall,
+    JSON.stringify(pile.fan) + JSON.stringify(pile.chipLabel),
+  );
+  await page.waitForTimeout(400);
+  await pinch(page, 1);
+  await page.waitForTimeout(150);
+  await pinch(page, 0);
+  await page.waitForTimeout(1200);
+  const spread = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    window.IWER_DEVICE.hands.right.position.set(0.3, 0.9, 0);
+    const cards = app.wallPiles.decks[0]?.cards ?? [];
+    const where = (c) => app.locateOnWall(c.mesh.position);
+    const row = cards.map((c) => ({ az: where(c).az, r: where(c).r, up: new c.mesh.position.constructor(0, 1, 0).applyQuaternion(c.mesh.quaternion).y }));
+    const isOpen = cards.length > 0 && !app.pileFolded(cards[0]);
+    const chip = app.pileChips.find((k) => k.mesh.visible);
+    const chipOpen = chip?.open;
+    // the tab folds it back
+    chip.repaint();
+    const c = chip.regionCenter('toggle');
+    chip.clickAt(c.x, c.y);
+    await wait(1000);
+    const folded = cards.length > 0 && app.pileFolded(cards[0]);
+    const foldedAz = cards.map((c) => where(c).az);
+    // saved with the wall, top card first at one spot, and hung again as the same pile
+    app.wallChanged();
+    const saved = app.walls[app.wallIdx].cards.map((c) => `${c.path}@${c.az},${c.h}`);
+    app.openWall(app.wallIdx);
+    await wait(300);
+    const again = app.wallPiles.decks[0]?.cards.map((c) => c.path);
+    // spread it and pull one card off: it leaves the pile
+    const top = app.wallPiles.decks[0].cards[0];
+    app.spreadPile(top);
+    await wait(700);
+    const mid = app.wallPiles.decks[0].cards[1];
+    const p = mid.mesh.position.clone();
+    mid.mesh.position.set(p.x * 0.3, p.y, p.z * 0.3); // carried well away from the wall
+    app.dropCard(mid);
+    const left = app.wallPiles.decks[0]?.cards.map((c) => c.path);
+    return { row, isOpen, chipOpen, folded, foldedAz, saved, again, left, out: mid.path };
+  });
+  const gap = (a, b) => ((Math.abs(a - b) * Math.PI) / 180) * pile.R;
+  check(
+    'pinching a folded pile spreads it into a row: side by side without overlapping, upright, off the wall; the tab now folds it',
+    spread.isOpen &&
+      spread.row.length === 3 &&
+      gap(spread.row[0].az, spread.row[1].az) > pile.cw &&
+      gap(spread.row[1].az, spread.row[2].az) > pile.cw &&
+      spread.row.every((c) => c.up > 0.97 && c.r < pile.R - 0.05) &&
+      spread.chipOpen === true,
+    JSON.stringify(spread.row) + ' open ' + spread.isOpen + ' chip ' + spread.chipOpen,
+  );
+  check(
+    'the tab folds the pile back into its fan; the pile is saved with the wall and hangs again as the same pile',
+    spread.folded &&
+      gap(spread.foldedAz[0], spread.foldedAz[1]) < pile.cw * 0.6 &&
+      spread.saved.length === 3 &&
+      new Set(spread.saved.map((s) => s.split('@')[1])).size === 1 &&
+      spread.saved[0].startsWith('Caffeine.md') &&
+      spread.again?.join() === 'Caffeine.md,Memory.md,Sleep.md',
+    JSON.stringify({ folded: spread.folded, saved: spread.saved, again: spread.again }),
+  );
+  check(
+    'a card pulled off a spread pile leaves it',
+    spread.left?.join() === 'Caffeine.md,Sleep.md' && spread.out === 'Memory.md',
+    JSON.stringify({ left: spread.left, out: spread.out }),
   );
   check('no page errors (cards in the air)', errors.length === 0, errors[0]);
   await ctx.close();

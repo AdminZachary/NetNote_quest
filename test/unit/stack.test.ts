@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Quaternion, Vector3 } from '@iwsdk/core';
-import { Decks, flipPath, SNAP_GAP, snapTo, stackSlot, toLocal } from '../../src/xr/cards/stack';
+import { Decks, easeOutQuint, fanSlot, flipPath, onTopOf, SNAP_GAP, snapTo, spreadSlot, stackSlot, toLocal } from '../../src/xr/cards/stack';
 
 const W = 0.7;
 const H = 0.875;
@@ -47,12 +47,46 @@ describe('a deck of cards', () => {
     }
     expect(stackSlot(other, 0, H).p.distanceTo(other.p)).toBeCloseTo(0);
   });
-  it('bring to front: drawn up out of the deck and towards you, then into the front slot', () => {
+  it('bring to front: glides straight to the front slot, a little in front of the deck, never rising over it', () => {
     const from = stackSlot(other, 2, H).p;
-    const mid = toLocal(other, flipPath(from, other.p, other, H, 0.5));
-    expect(mid.y).toBeGreaterThan(toLocal(other, from).y + H * 0.4);
-    expect(mid.z).toBeGreaterThan(0);
+    const fromL = toLocal(other, from);
+    for (const e of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      const l = toLocal(other, flipPath(from, other.p, other, H, e));
+      // never higher than where it started (no lift) and never lower than the front slot
+      expect(l.y).toBeLessThanOrEqual(fromL.y + 1e-9);
+      expect(l.y).toBeGreaterThanOrEqual(-1e-9);
+    }
+    // in front of the card it replaces by the middle of the move
+    expect(toLocal(other, flipPath(from, other.p, other, H, 0.5)).z).toBeGreaterThan(0.01);
     expect(flipPath(from, other.p, other, H, 1).distanceTo(other.p)).toBeCloseTo(0);
+    // the ease settles softly: most of the way early, no overshoot
+    expect(easeOutQuint(0.3)).toBeGreaterThan(0.8);
+    for (let t = 0; t <= 1; t += 0.05) expect(easeOutQuint(t)).toBeLessThanOrEqual(1);
+  });
+  it('a pile on the wall: fanned like a hand (top card right and in front), spread into a row when opened', () => {
+    const cw = 0.35;
+    const ch = 0.44;
+    const r = 1.3;
+    const n = 4;
+    const fan = Array.from({ length: n }, (_, i) => fanSlot(i, n, ch, r));
+    // left to right from the bottom card to the top one, rolled outwards, the middle ones highest
+    for (let i = 1; i < n; i++) expect(fan[i - 1]!.daz).toBeGreaterThan(fan[i]!.daz);
+    expect(fan[0]!.roll).toBeLessThan(0);
+    expect(fan[n - 1]!.roll).toBeGreaterThan(0);
+    expect(fan[0]!.dr).toBeGreaterThan(fan[n - 1]!.dr);
+    expect(Math.max(...fan.map((f) => f.dh))).toBeLessThanOrEqual(0);
+    // overlapping (it is a pile), but each card shows a strip
+    const step = ((Math.abs(fan[0]!.daz - fan[1]!.daz) * Math.PI) / 180) * r;
+    expect(step).toBeLessThan(cw * 0.6);
+    expect(step).toBeGreaterThan(cw * 0.15);
+    // opened: a row without overlaps, off the wall, same order
+    const row = Array.from({ length: n }, (_, i) => spreadSlot(i, n, cw, r));
+    for (let i = 1; i < n; i++) expect((((row[i - 1]!.daz - row[i]!.daz) * Math.PI) / 180) * r).toBeGreaterThan(cw);
+    expect(row.every((s) => s.dr > 0.05 && s.roll === 0)).toBe(true);
+    expect(fanSlot(0, 1, ch, r)).toEqual({ daz: 0, dh: 0, dr: 0, roll: 0 });
+    // dropped on top of a card hanging there, or beside it
+    expect(onTopOf({ az: -60, h: 0 }, { az: -61, h: 0.05 }, cw, ch, r)).toBe(true);
+    expect(onTopOf({ az: -60, h: 0 }, { az: -80, h: 0 }, cw, ch, r)).toBe(false);
   });
   it('keeps the order: put on top, bring one to the front, take one out', () => {
     const d = new Decks<string>();

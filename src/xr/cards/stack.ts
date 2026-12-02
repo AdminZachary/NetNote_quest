@@ -4,8 +4,11 @@
  *     edge, in the same plane (a group, side by side or one above the other);
  *   - stack: let it go right over another card and it goes on top of it, like a deck: the front card
  *     is clear, the ones behind step back and up a little so their title strips show;
- *   - bring to front: pick a card behind (its top strip) and it is drawn out of the deck, rises over
- *     it and slides in at the front while the one that was in front sinks back.
+ *   - bring to front: pick a card behind (its top strip) and it glides forward into the front place
+ *     while the one that was in front settles back, as windows do in the headset's own window stacks
+ *     (no lift, no tilt: a short move through depth that eases out softly). Cards behind are blurred;
+ *   - piles on the wall: drop a card onto one hanging there and they make a pile, fanned like a hand
+ *     of cards; pinch the pile and it spreads out into a row, pinch "fold" and it fans back.
  * Plain maths on poses (position + orientation of a card whose face looks along its local +z), so it
  * is unit-tested.
  */
@@ -35,11 +38,13 @@ const STACK_REACH = 0.32;
 /** a deck shows this many cards behind the front one (more are hidden right behind the last) */
 export const STACK_SHOWN = 4;
 /** each card behind steps up (fraction of the card height, so its title shows), back and smaller */
-const STEP_UP = 0.055;
+const STEP_UP = 0.085;
 const STEP_BACK = 0.028;
 const STEP_SCALE = 0.035;
 /** bring to front: how long the card takes from its place to the front (s) */
-export const FLIP_SECONDS = 0.5;
+export const FLIP_SECONDS = 0.42;
+/** a card behind keeps this much of its top (fraction of its height) sharp: its title */
+export const SHARP_TOP = 0.115;
 /** snapping into place (s) */
 export const SNAP_SECONDS = 0.3;
 
@@ -95,22 +100,22 @@ export function stackSlot(base: CardPose, i: number, h: number): { p: Vector3; q
 }
 
 /**
- * Bring to front, at eased time `e` (0..1): from its slot `from` the card rises clear above the deck
- * (it is drawn out like a card from a pack), swings forward and comes down into the front slot `to`.
+ * Bring to front, at eased time `e` (0..1): the card glides from its slot `from` straight to the front
+ * slot `to`, passing a few centimetres in front of the deck (so it never cuts through the card it
+ * replaces), the way a window comes forward in a stack.
  */
-export function flipPath(from: Vector3, to: Vector3, base: CardPose, h: number, e: number, out = new Vector3()): Vector3 {
-  out.copy(from).lerp(to, e);
-  const arc = Math.sin(Math.PI * Math.min(1, Math.max(0, e)));
-  const up = new Vector3(0, 1, 0).applyQuaternion(base.q);
+export function flipPath(from: Vector3, to: Vector3, base: CardPose, _h: number, e: number, out = new Vector3()): Vector3 {
+  const k = Math.min(1, Math.max(0, e));
+  out.copy(from).lerp(to, k);
   const toward = new Vector3(0, 0, 1).applyQuaternion(base.q);
-  return out.addScaledVector(up, arc * h * 0.62).addScaledVector(toward, arc * 0.09);
+  // it comes forward out of the deck first (depth leads), then settles down into place
+  const depth = tmp.copy(to).sub(from).dot(toward);
+  const lead = 1 - (1 - k) ** 3;
+  return out.addScaledVector(toward, depth * (lead - k) + 0.05 * Math.sin(Math.PI * k));
 }
 
-/** A slight tilt while it is drawn out (radians about the card's own x, then z), at eased time `e`. */
-export function flipTilt(e: number): { x: number; z: number } {
-  const arc = Math.sin(Math.PI * Math.min(1, Math.max(0, e)));
-  return { x: -0.16 * arc, z: 0.07 * arc };
-}
+/** A soft ease out (no overshoot): fast at first, then settling, like a damped spring. */
+export const easeOutQuint = (t: number): number => 1 - (1 - Math.min(1, Math.max(0, t))) ** 5;
 
 export const easeInOutCubic = (t: number): number => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 
@@ -168,4 +173,47 @@ export class Decks<T> {
     const d = this.of(c);
     return !!d && d.cards[0] !== c;
   }
+}
+
+/** Where card `i` of a pile of `n` hangs on the wall, relative to the pile's spot. */
+export interface PileSlot {
+  /** degrees along the wall (positive = to the right) */
+  daz: number;
+  /** metres up */
+  dh: number;
+  /** metres towards you (off the wall) */
+  dr: number;
+  /** roll about the card's own axis (radians, positive = anticlockwise) */
+  roll: number;
+}
+
+const D2R = Math.PI / 180;
+
+/**
+ * A folded pile: fanned like a hand of cards, around a point well below it, the top card (0) on the
+ * right and in front. `ch` is a card's height on the wall, `radius` the wall's.
+ */
+export function fanSlot(i: number, n: number, ch: number, radius: number): PileSlot {
+  if (n <= 1) return { daz: 0, dh: 0, dr: 0, roll: 0 };
+  const step = Math.min(8 * D2R, (34 * D2R) / (n - 1));
+  const a = ((n - 1) / 2 - i) * step;
+  const pivot = ch * 2.1;
+  const x = pivot * Math.sin(a);
+  return {
+    daz: x / radius / D2R,
+    dh: pivot * (Math.cos(a) - 1),
+    dr: 0.006 * (n - 1 - i),
+    roll: -a,
+  };
+}
+
+/** An opened pile: a row, a little off the wall so it hangs over its neighbours, in fan order. */
+export function spreadSlot(i: number, n: number, cw: number, radius: number): PileSlot {
+  const x = ((n - 1) / 2 - i) * (cw + 0.025);
+  return { daz: x / radius / D2R, dh: 0, dr: 0.12, roll: 0 };
+}
+
+/** Is a card let go at `s` (wall degrees and metres) on top of one hanging at `o`? */
+export function onTopOf(s: { az: number; h: number }, o: { az: number; h: number }, cw: number, ch: number, radius: number): boolean {
+  return Math.abs(s.az - o.az) * D2R * radius < cw * 0.42 && Math.abs(s.h - o.h) < ch * 0.42;
 }

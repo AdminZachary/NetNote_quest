@@ -68,6 +68,13 @@ export abstract class Surface {
   private lastPointed = -1e9;
   /** coming out of its star: the glass draws itself in, so it does not follow the text's fade */
   arriving = false;
+  /** a blurred copy of the panel, shown while it is behind another one (see `setBlurred`) */
+  private blurCanvas: HTMLCanvasElement | null = null;
+  private blurSmall: HTMLCanvasElement | null = null;
+  private blurTexture: CanvasTexture | null = null;
+  private blurTop = 0;
+  /** showing the blurred copy */
+  blurred = false;
 
   constructor(
     readonly widthM: number,
@@ -150,6 +157,51 @@ export abstract class Surface {
       c.restore();
     }
     this.texture.needsUpdate = true;
+    if (this.blurred) this.paintBlur();
+  }
+
+  /**
+   * Behind another panel: show a gaussian-blurred copy, keeping the top `sharpTop` (a fraction of the
+   * height: the title strip that still shows above the panel in front) sharp. Made only when it turns
+   * on or the panel repaints: a quarter-size copy blurred with the canvas filter, scaled back up.
+   */
+  setBlurred(on: boolean, sharpTop = 0): void {
+    if (on === this.blurred && (!on || sharpTop === this.blurTop)) return;
+    this.blurred = on;
+    this.blurTop = sharpTop;
+    if (on) this.paintBlur();
+    this.mesh.material.map = on && this.blurTexture ? this.blurTexture : this.texture;
+  }
+
+  private paintBlur(): void {
+    if (!this.blurCanvas) {
+      this.blurCanvas = document.createElement('canvas');
+      this.blurCanvas.width = this.pxW;
+      this.blurCanvas.height = this.pxH;
+      this.blurSmall = document.createElement('canvas');
+      this.blurSmall.width = Math.max(1, Math.round(this.pxW / 4));
+      this.blurSmall.height = Math.max(1, Math.round(this.pxH / 4));
+      this.blurTexture = new CanvasTexture(this.blurCanvas);
+      this.blurTexture.colorSpace = SRGBColorSpace;
+    }
+    const small = this.blurSmall!;
+    const sc = small.getContext('2d');
+    const bc = this.blurCanvas.getContext('2d');
+    if (!sc || !bc) return;
+    sc.clearRect(0, 0, small.width, small.height);
+    sc.filter = 'blur(3px)';
+    sc.drawImage(this.canvas, 0, 0, small.width, small.height);
+    sc.filter = 'none';
+    bc.clearRect(0, 0, this.pxW, this.pxH);
+    bc.imageSmoothingEnabled = true;
+    bc.imageSmoothingQuality = 'high';
+    bc.drawImage(small, 0, 0, this.pxW, this.pxH);
+    const top = Math.round(this.pxH * this.blurTop);
+    if (top > 0) {
+      bc.clearRect(0, 0, this.pxW, top);
+      bc.drawImage(this.canvas, 0, 0, this.pxW, top, 0, 0, this.pxW, top);
+    }
+    this.blurTexture!.needsUpdate = true;
   }
 
   /** Force a repaint now (tests, screenshots). */

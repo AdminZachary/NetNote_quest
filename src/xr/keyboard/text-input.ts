@@ -102,15 +102,8 @@ export class InsertSegment {
   }
 }
 
-/** Marks the headset field as "holding something", so a Backspace on an empty keyboard still shows. */
+/** Keeps the headset field from ever being empty (the keyboard's first key writes over it). */
 export const MARK = '\u200b';
-/**
- * How long the headset field must stay empty before that counts as a Backspace (ms). On the device a
- * letter's text follows the keyboard's clearing of the field within 10 ms (every key in the logs);
- * held Backspace repeats every 50 ms, so this must be shorter than that or every other repeat is
- * lost (an empty field gets nothing from the keyboard).
- */
-const SETTLE_MS = 40;
 
 const show = (v: string): string => v.replace(new RegExp(MARK, 'g'), '·').slice(-24);
 
@@ -126,8 +119,6 @@ export class TextInput {
   private field: HTMLTextAreaElement | HTMLInputElement;
   /** what the headset keyboard's own buffer held at its last write (without the mark) */
   private buffer = '';
-  /** headset: the field was emptied with nothing typed (a Backspace, if it stays empty), since when */
-  private pendingBack: number | null = null;
   /** headset: when what this keyboard session typed was all removed (the mark goes back after a moment) */
   private remarkAt: number | null = null;
   /** ?kbdebug: every event the field sees */
@@ -152,6 +143,12 @@ export class TextInput {
   onTyped: (() => void) | null = null;
   /** the headset keyboard came up but is not attached to the field (see `detached`): pinch again */
   onDetached: (() => void) | null = null;
+  /**
+   * Headset: the keyboard has taken back everything it typed in this session. From here its Backspace
+   * sends nothing at all, not even a key-down (every device log shows this), so it cannot delete what
+   * was there before: the panel's ⌫ does that.
+   */
+  onBufferEmptied: (() => void) | null = null;
   /** the field got a real focus event since the keyboard was last asked for */
   private focusSeen = false;
   /**
@@ -282,45 +279,26 @@ export class TextInput {
     this.sync(prev);
   }
 
-  /** Settle on a timer too, not only on the next frame: frames come late, Backspace repeats do not. */
+  /** Settle on a timer too, not only on the next frame. */
   private settleSoon(ms: number): void {
-    setTimeout(() => this.active && this.settle(true), ms);
+    setTimeout(() => this.active && this.settle(), ms);
   }
 
-  /** Headset: act on an emptied field once it has stayed empty for a moment (see sync). */
-  private settle(timer = false): void {
+  /** Headset: an emptied field gets the mark back (see sync). */
+  private settle(): void {
     if (!this.segment) {
-      this.pendingBack = this.remarkAt = null;
+      this.remarkAt = null;
       return;
     }
-    const now = performance.now();
     if (this.field.value !== '') {
       if (this.field.value !== this.seen) return; // something new arrived: sync will see it
       this.remarkAt = null;
       return;
     }
-    // the field must never stay empty: an empty field gets nothing more from the keyboard (only key-downs)
-    if (this.pendingBack === null && this.remarkAt === null) this.remarkAt = now;
-    // A Backspace is decided on its own timer only, never in a frame: a long frame can hold back the
-    // letter's text (queued behind it) past the wait, and the letter would be taken as a Backspace.
-    if (timer && this.pendingBack !== null && now - this.pendingBack > SETTLE_MS) {
-      this.pendingBack = null;
-      const r = backspaceAt(this.state.text, this.state.caret);
-      this.log('backspace into the note');
-      this.state.text = r.text;
-      this.state.caret = r.caret;
-      this.segment = InsertSegment.at(r.text, r.caret, '');
-      this.buffer = '';
-      this.field.value = MARK;
-      this.seen = MARK;
-      this.emit();
-    } else if (this.remarkAt !== null) {
-      // at once: the mark under a letter that is still on its way does no harm (it is taken out),
-      // while an empty field would swallow the next Backspace
-      this.remarkAt = null;
-      this.field.value = MARK;
-      this.seen = MARK;
-    }
+    // at once: the mark under a letter that is still on its way does no harm (it is taken out)
+    this.remarkAt = null;
+    this.field.value = MARK;
+    this.seen = MARK;
   }
 
   /**
@@ -442,7 +420,7 @@ export class TextInput {
       if (!this.segment || this.env.document.activeElement !== this.field) {
         this.segment = InsertSegment.at(this.state.text, this.state.caret);
         this.buffer = '';
-        this.pendingBack = this.remarkAt = null;
+        this.remarkAt = null;
         this.field.value = MARK;
         this.seen = MARK;
       }
@@ -588,29 +566,22 @@ export class TextInput {
     this.seen = raw;
     if (this.segment) {
       if (raw === '' && this.buffer === '') {
-        // Only the step from "just the mark" to empty is news: maybe a Backspace with nothing of this
-        // keyboard session's left to remove (the keyboard wrote its empty buffer over the mark), or
-        // maybe the keyboard clearing the field just before it writes the next letter. Once the field
-        // has stayed empty for a moment it is a Backspace (see settle); a letter meanwhile cancels it.
-        // A field that was already empty (a key coming up, the cursor moving, the last typed letter
-        // just removed) is nothing new: counting it again deleted a second character.
+        // The keyboard clearing the field just before it writes its next letter. (It is never a
+        // Backspace: with nothing of its own left the keyboard's Backspace sends nothing at all, not
+        // even a key-down. Taking this for one deleted a character whenever a letter came late.)
         if (prev === '' || prev.split(MARK).join('') !== '') return;
         if (this.detached) {
-          // not attached: a letter looks exactly like this, and its text never comes. Never delete.
-          this.log('field emptied while the keyboard is not attached: not a Backspace');
+          // not attached: each key only empties the field and its text never comes
+          this.log('field emptied while the keyboard is not attached');
           this.remarkAt = performance.now();
           this.onDetached?.();
           this.reattach('key');
           return;
         }
-        if (this.pendingBack === null) {
-          this.pendingBack = performance.now();
-          this.settleSoon(SETTLE_MS + 2);
-        }
-        this.log('field emptied: Backspace if it stays empty');
+        this.remarkAt = performance.now();
+        this.settleSoon(60);
         return;
       }
-      this.pendingBack = null;
       if (this.detached && raw.split(MARK).join('') !== '') {
         this.detached = false;
         this.log('text arrived: the keyboard is attached');
@@ -623,6 +594,10 @@ export class TextInput {
       const clean = raw.split(MARK).join('');
       const marks = raw.slice(0, sel).split(MARK).length - 1;
       const r = this.segment.apply(clean, sel - marks);
+      if (!clean && this.buffer) {
+        this.log('the keyboard has nothing of its own left: its Backspace stops here');
+        queueMicrotask(() => this.onBufferEmptied?.());
+      }
       this.state.text = r.text;
       this.state.caret = r.caret;
       this.buffer = clean;

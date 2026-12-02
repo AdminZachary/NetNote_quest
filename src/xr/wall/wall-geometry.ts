@@ -51,10 +51,13 @@ export class WallGeometry {
     this.ch = cardH * WALL_SCALE;
   }
 
-  /** World pose of a card at `s`; zoom 0 = on the wall, 1 = pulled forward to reading size. */
-  pose(origin: { x: number; y: number; z: number }, yaw: number, s: WallSpot, zoom = 0): Pose {
+  /**
+   * World pose of a card at `s`; zoom 0 = on the wall, 1 = pulled forward to reading size; `out`
+   * metres off the wall towards you (a pile's cards).
+   */
+  pose(origin: { x: number; y: number; z: number }, yaw: number, s: WallSpot, zoom = 0, out = 0): Pose {
     const a = yaw - s.az * D2R;
-    const r = this.radius - 0.42 * zoom;
+    const r = this.radius - 0.42 * zoom - out;
     return {
       x: origin.x - Math.sin(a) * r,
       y: origin.y + s.h + 0.06 * zoom,

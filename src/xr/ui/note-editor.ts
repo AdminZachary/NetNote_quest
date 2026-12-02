@@ -40,6 +40,12 @@ export class NoteEditor extends Surface {
   model: EditorModel | null = null;
   private caretOn = true;
   private caretTimer = 0;
+  /**
+   * Until when the ⌫ key is lit: the headset keyboard has nothing of its own left to take back, and
+   * from there on its Backspace tells the page nothing at all (seen on the device), so the deleting
+   * goes on here.
+   */
+  private backLitUntil = 0;
   private readonly textBox = new CaretBox(46, 24, 38);
 
   constructor(widthM = 0.62) {
@@ -62,7 +68,21 @@ export class NoteEditor extends Surface {
     return this.textBox.caretAt(p.x, p.y, this.ctx);
   }
 
+  /** Light up ⌫ for a while (see `backLitUntil`). */
+  lightBack(ms = 8000): void {
+    this.backLitUntil = performance.now() + ms;
+    this.invalidate();
+  }
+
+  get backLit(): boolean {
+    return performance.now() < this.backLitUntil;
+  }
+
   tick(dt: number): void {
+    if (this.backLitUntil && !this.backLit) {
+      this.backLitUntil = 0;
+      this.invalidate();
+    }
     this.caretTimer += dt;
     if (this.caretTimer > 0.55) {
       this.caretTimer = 0;
@@ -114,12 +134,13 @@ export class NoteEditor extends Surface {
     }
 
     // the text: cursor and deleting; then the blocks
-    type Tool = [string, string, 'ghost' | 'danger' | 'gold'];
+    type Tool = [string, string, 'ghost' | 'danger' | 'gold' | 'primary'];
+    const lit = this.backLit;
     const rows: Tool[][] = [
       [
         ['left', '←', 'ghost'],
         ['right', '→', 'ghost'],
-        ['back', '⌫', 'ghost'],
+        ['back', '⌫', lit ? 'primary' : 'ghost'],
         ['word', tr.deleteWord, 'ghost'],
         ['clear', tr.clearBlock, 'ghost'],
       ],
@@ -141,9 +162,9 @@ export class NoteEditor extends Surface {
         x += w + 14;
       }
     });
-    ctx.font = font(24, 400);
-    ctx.fillStyle = COLORS.textFaint;
-    ctx.fillText(fit(ctx, tr.editHint, W - PAD * 2), PAD, 624);
+    ctx.font = font(24, lit ? 600 : 400);
+    ctx.fillStyle = lit ? COLORS.accent : COLORS.textFaint;
+    ctx.fillText(fit(ctx, lit ? tr.kbBufferOut : tr.editHint, W - PAD * 2), PAD, 624);
 
     // every block of the note: pinch one to edit it
     const listH = LIST_BOTTOM - LIST_TOP;
