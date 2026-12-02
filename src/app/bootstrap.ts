@@ -15,6 +15,27 @@ export function sampleFiles(modules: Record<string, string>, now = Date.now()): 
     .sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/** The sample's pictures and PDFs (`import.meta.glob(..., { query: '?url' })` output), fetched. */
+export async function sampleAttachments(urls: Record<string, string>, get: typeof fetch = fetch, now = Date.now()): Promise<ImportedFile[]> {
+  const out = await Promise.all(
+    Object.entries(urls).map(async ([key, url]): Promise<ImportedFile | null> => {
+      try {
+        const res = await get(url);
+        if (!res.ok) return null;
+        return { path: key.replace(/^.*?sample-vault\//, ''), bytes: new Uint8Array(await res.arrayBuffer()), mtime: now };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return out.filter((f): f is ImportedFile => !!f);
+}
+
+/** Paths of the sample's attachments, without fetching them. */
+export function samplePaths(urls: Record<string, string>): string[] {
+  return Object.keys(urls).map((k) => k.replace(/^.*?sample-vault\//, ''));
+}
+
 /**
  * Pick the library to open: the last one used if it still exists, otherwise the most recently
  * updated, otherwise a freshly seeded sample. Returns its id.

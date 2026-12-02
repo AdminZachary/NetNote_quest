@@ -59,7 +59,7 @@ import { COLORS, ERGO } from './theme';
 import { Composer } from './ui/composer';
 import { Dock, type DockAction } from './ui/dock';
 import { Hint, type Gesture } from './ui/hint';
-import { NoteCard } from './ui/note-card';
+import { NoteCard, type CardMedia } from './ui/note-card';
 import { SearchPanel } from './ui/search-panel';
 import { Surface, type XRPointerEvent } from './ui/surface';
 import { PalmUp, palmFacing, palmPose, type PalmPose } from './interaction/palm';
@@ -78,6 +78,8 @@ import {
 import { WallView, type Ribbon } from './wall/wall-view';
 import { TAG_H, WallTag } from './wall/wall-tag';
 import { CHIP_H, PileChip } from './wall/pile-chip';
+import { FileViewer, type ViewerModel } from './ui/file-viewer';
+import { drawMedia, Media, type MediaInfo } from './ui/media';
 import { WallBar } from './wall/wall-bar';
 import {
   Decks,
@@ -221,6 +223,10 @@ export class NetNoteApp {
   readonly hint = new Hint();
   readonly composer = new Composer();
   readonly search = new SearchPanel();
+  /** a picture or a PDF, on its own panel */
+  readonly viewer = new FileViewer(ERGO.cardWidth);
+  /** pictures and PDFs from the library, loaded on first use */
+  readonly media: Media;
   readonly cards: NoteCard[] = [];
   readonly input: TextInput;
   readonly manip: RoomManipulator;
@@ -281,7 +287,7 @@ export class NetNoteApp {
   asleep = false;
   private sleepers = new Map<Object3D, { show: boolean; at: number }>();
   /** both hands pinching empty space and pulling: zoom the web, or spread the note in focus */
-  private pull: { d0: number; scale0: number; spread0: number; mode: 'zoom' | 'spread' } | null = null;
+  private pull: { d0: number; scale0: number; spread0: number; mode: 'zoom' | 'spread'; prev: Vector3 } | null = null;
   /** tests and screenshots: a ring held still at this place (world), instead of reading the hands */
   lensOverride: { centre: Vector3; radius: number } | null = null;
   /** a ring is forming near your face (not yet confirmed): a pinch then must not pull a card out */
@@ -392,6 +398,12 @@ export class NetNoteApp {
     private readonly opts: AppOptions = {},
   ) {
     this.input = new TextInput({ document, session: () => world.session });
+    this.media = new Media(
+      (p) => library.attachmentUrl(p),
+      () => {
+        for (const c of this.cards) c.invalidate();
+      },
+    );
     // typing (on any keyboard, including a surface keyboard on the desk): hands rest, nothing gets pressed
     this.input.onTyped = () => (Surface.quietUntil = performance.now() + 500);
     let detachedToast = 0;
@@ -440,6 +452,8 @@ export class NetNoteApp {
     // reading distance, out of reach, and touch there would only fight the ray)
     this.register(this.dock.mesh, true);
     for (const s of [this.composer, this.search, this.insightsPanel]) this.register(s.mesh, false);
+    this.register(this.viewer.mesh, false);
+    this.bindPanelDrag(this.viewer);
     this.register(this.minimap.group, false);
     this.register(this.wallBar.mesh, false);
     this.wallBar.mesh.visible = false;
@@ -577,6 +591,8 @@ export class NetNoteApp {
     window.addEventListener('pointerdown', () => this.sound.unlock(), { passive: true });
     this.composer.mesh.visible = false;
     this.search.mesh.visible = false;
+    this.viewer.mesh.visible = false;
+    this.viewer.onAction = (id) => this.onViewer(id);
     this.hint.mesh.visible = false;
 
     this.readFovDesktop();
@@ -642,6 +658,10 @@ export class NetNoteApp {
       return;
     }
     this.lastVersion = vault.version;
+    if (full) {
+      this.media.clear();
+      this.viewer.mesh.visible = false;
+    }
     const g = vault.graph();
     let insights = null;
     try {
@@ -813,6 +833,7 @@ export class NetNoteApp {
       this.search,
       this.insightsPanel,
       this.wallBar,
+      this.viewer,
       ...this.cards,
       ...this.tags,
       ...this.pileChips,
@@ -1013,7 +1034,10 @@ export class NetNoteApp {
       (this.catcher as unknown as { addEventListener(t: string, f: (e: XRPointerEvent) => void): void }).addEventListener(type, fn);
     };
     let mouse: { id: number; x: number; y: number } | null = null;
+    /** the pointer went down on empty space and has not moved the view: a click there unfocuses */
+    let still = false;
     on('pointerdown', (e) => {
+      still = true;
       if (Surface.quiet(e) || this.atMap(e)) return;
       this.stopAutoTour();
       this.catcher.setPointerCapture(e.pointerId);
@@ -1028,12 +1052,15 @@ export class NetNoteApp {
       // the left hand making the menu gesture is not grabbing the room
       const palm = this.leftPalm();
       if (palm && this.wasPalmUp && palm.centre.distanceTo(new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z)) < 0.15) return;
+      // one hand moves the room; turning and zooming are done with two fists, not with the map up
+      if (this.manip.active) return;
       this.manip.begin(e.pointerId, e.pointerPosition);
     });
     on('pointermove', (e) => {
       if (mouse && mouse.id === e.pointerId) {
         const d = dirOf(e);
         const last = this.mouseLast ?? d;
+        if (d.angleTo(last) > 0.004) still = false;
         const dYaw = Math.atan2(d.x, -d.z) - Math.atan2(last.x, -last.z);
         const dPitch = Math.asin(Math.max(-1, Math.min(1, d.y))) - Math.asin(Math.max(-1, Math.min(1, last.y)));
         this.mouseLast = d;
@@ -1057,12 +1084,22 @@ export class NetNoteApp {
       this.manip.zoom(this.graphCentreWorld(), Math.exp(-dy * 0.0015));
     });
     // a click on empty space closes unpinned cards (the original behaviour)
+    // a click (a pinch) on empty space: back to no focus
     on('click', () => {
-      if (this.manip.active) return;
+      if (this.manip.active || !still) return;
+      still = false;
+      this.unfocus();
     });
   }
 
   private mouseLast: Vector3 | null = null;
+
+  /** No note in focus: the web shows all of itself again (open cards stay open). */
+  unfocus(): void {
+    if (!this.graph.selected) return;
+    this.graph.setSelected(null);
+    this.sound.play('select', this.headPose().pos, null);
+  }
 
   private graphCentreWorld(): Vector3 {
     return this.graph.centre().applyMatrix4(this.graph.root.matrixWorld);
@@ -1095,6 +1132,13 @@ export class NetNoteApp {
         this.graph.setHighlight(this.path ?? []);
       }
     }
+    if (vault.attachments.has(path)) {
+      // a picture or a PDF (its star is in the web when a note links to it)
+      this.graph.setSelected(path);
+      if (!opts.turned) this.turnTo(path);
+      this.openFile(path);
+      return;
+    }
     if (!vault.notes.has(path)) {
       // a ghost: offer to write the missing note
       const node = this.graph.nodes[this.graph.index.get(path) ?? -1];
@@ -1106,6 +1150,118 @@ export class NetNoteApp {
     this.showCard(path);
     this.sound.play('select', this.graph.worldPos(path) ?? this.home.position, this.world.session);
     this.tourDone('read');
+  }
+
+  // ---------- pictures and PDFs ----------
+
+  /** The library file a note's `target` (a link or an embed) names, when it is a file and not a note. */
+  private attachmentFor(target: string, from: string): string | null {
+    const vault = this.library.vault;
+    if (!vault || vault.resolve(target, from) || !vault.isAttachmentTarget(target)) return null;
+    return vault.findAttachment(target, from);
+  }
+
+  /** How a note's card draws the pictures and PDFs it embeds. */
+  private cardMedia(from: string): CardMedia {
+    const media = this.media;
+    const info = (target: string): MediaInfo | null => {
+      const file = this.attachmentFor(target, from);
+      const a = file ? this.library.vault?.attachments.get(file) : undefined;
+      return a && (a.kind === 'image' || a.kind === 'pdf') ? media.get(a.path, a.kind) : null;
+    };
+    const tr = t();
+    return {
+      aspect: (target) => {
+        const m = info(target);
+        return m ? m.aspect : 0.18;
+      },
+      draw: (ctx, target, x, y, w, h, hover) => {
+        const m = info(target);
+        const name = target.split('/').pop() ?? target;
+        drawMedia(ctx, m, name, x, y, w, h, hover, { loading: m ? tr.mediaLoading : tr.mediaMissing, failed: tr.mediaFailed, pdf: tr.mediaPdf });
+      },
+      get version() {
+        return media.version;
+      },
+    };
+  }
+
+  /** Open a picture or a PDF on the viewer panel: where a note card opens, a little nearer (over it). */
+  openFile(path: string): void {
+    const a = this.library.vault?.attachments.get(path);
+    if (!a) return;
+    const m: ViewerModel = { path, name: a.name, kind: a.kind, page: 1, pages: 0, image: null };
+    this.viewer.set(m);
+    this.showViewerPage(m);
+    const v = this.viewer.mesh;
+    if (!v.visible) {
+      const head = this.headPose();
+      const yaw = yawOf(head.quat);
+      const az = -(this.shelf.activeAz * Math.PI) / 180;
+      const d = 0.9;
+      v.position.set(head.pos.x - Math.sin(yaw + az) * d, head.pos.y - 0.1, head.pos.z - Math.cos(yaw + az) * d);
+      faceTowards(v, head.pos);
+      v.scale.setScalar(1);
+      v.material.opacity = 1;
+    }
+    v.visible = true;
+    this.sound.play('open', v.position, this.world.session);
+  }
+
+  /** Load what the viewer shows: the picture, or the PDF page it is on. */
+  private showViewerPage(m: ViewerModel): void {
+    if (m.kind === 'image') {
+      const info = this.media.get(m.path, 'image');
+      const done = (): void => {
+        if (this.viewer.model !== m) return;
+        m.image = info.image;
+        m.failed = info.failed;
+        this.viewer.invalidate();
+      };
+      if (info.image || info.failed) done();
+      else {
+        const wait = setInterval(() => {
+          if (info.image || info.failed || this.viewer.model !== m) {
+            clearInterval(wait);
+            done();
+          }
+        }, 60);
+      }
+      return;
+    }
+    if (m.kind !== 'pdf') {
+      m.failed = true;
+      this.viewer.invalidate();
+      return;
+    }
+    const page = m.page;
+    void this.media.doc(m.path).then((doc) => {
+      if (this.viewer.model !== m) return;
+      m.pages = doc?.numPages ?? 0;
+      if (!doc) m.failed = true;
+      this.viewer.invalidate();
+    });
+    void this.media.page(m.path, page).then((c) => {
+      if (this.viewer.model !== m || m.page !== page) return;
+      m.image = c;
+      m.failed = !c;
+      this.viewer.invalidate();
+    });
+  }
+
+  onViewer(id: string): void {
+    const m = this.viewer.model;
+    if (!m) return;
+    if (id === 'close') {
+      this.viewer.mesh.visible = false;
+      this.sound.play('close', this.viewer.mesh.position, null);
+      return;
+    }
+    const to = id === 'next' ? m.page + 1 : id === 'prev' ? m.page - 1 : m.page;
+    if (m.kind !== 'pdf' || to < 1 || (m.pages && to > m.pages) || to === m.page) return;
+    m.page = to;
+    this.showViewerPage(m);
+    this.sound.play('select', this.viewer.mesh.position, null);
   }
 
   /** Show `path` in the active card (or in `card` when refreshing a pinned one). */
@@ -1139,6 +1295,7 @@ export class NetNoteApp {
       resolve: (target) => vault.resolve(target, path),
       pinned: this.pinned.has(path),
       onWall: this.onWall.has(c),
+      media: this.cardMedia(path),
     });
     c.mesh.visible = true;
     this.layoutCards(false);
@@ -1215,7 +1372,8 @@ export class NetNoteApp {
       this.materializer.leave(c.mesh, c.widthM * c.mesh.scale.x, c.heightM * c.mesh.scale.y, star, this.graph.colorOf(c.path!));
     if (this.onWall.delete(c)) this.wallChanged();
     this.retire(c);
-    if (this.graph.selected === c.path) this.graph.setSelected(this.cards[0]?.path ?? null);
+    // the web goes back to no focus (it does not jump to some other card's note)
+    if (this.graph.selected === c.path) this.graph.setSelected(null);
   }
 
   /** Active card at the shelf's sweet spot; pinned cards fan out to its right, then to the left. */
@@ -1312,6 +1470,12 @@ export class NetNoteApp {
         if (data) this.select(data);
         break;
       case 'link': {
+        // a picture or a PDF the note embeds or links to: open it
+        const file = data ? this.attachmentFor(data, path) : null;
+        if (file) {
+          this.openFile(file);
+          break;
+        }
         const target = data ? this.library.vault?.resolve(data, path) : null;
         if (target) this.select(target);
         else if (data) this.openComposer({ kind: 'new' }, data);
@@ -2580,12 +2744,10 @@ export class NetNoteApp {
     this.updatePull(eye);
     this.updateClap();
     this.updateFlicks();
-    // palm away and not held: the map goes (a short grace so a wobble of the wrist does not flicker it);
-    // while both hands pinch it stays whatever the palm does, and goes soon after you let go
+    // palm away: the map goes (a short grace so a wobble of the wrist does not flicker it)
     if (palmUp) this.mapLinger = 0.4;
-    else if (this.mapHold) this.mapLinger = 0.3;
     else this.mapLinger = Math.max(0, this.mapLinger - dt);
-    const onHand = palmUp || !!this.mapHold || this.mapLinger > 0;
+    const onHand = palmUp || this.mapLinger > 0;
     if (this.minimap.visible) this.tourDone('map');
     this.minimap.target = (onHand || this.mapPinned) && this.graphShown ? 1 : 0;
     const baseAt: Vector3 | null = null;
@@ -2641,7 +2803,6 @@ export class NetNoteApp {
     right: { on: false, grab: false, at: new Vector3() },
   };
   /** both hands are holding the map: the line between the two pinches last frame */
-  private mapHold: { prev: Vector3 } | null = null;
   /** the menu bar put away with the left hand (palm towards you, a quick pinch) */
   dockHidden = false;
   /** a left pinch made with the palm towards you: on a quick release it shows / hides the menu */
@@ -2869,6 +3030,7 @@ export class NetNoteApp {
     const list: { surface: Surface; close: () => void }[] = [];
     for (const c of this.cards) if (!this.onWall.has(c)) list.push({ surface: c, close: () => this.closeCard(c) });
     list.push({ surface: this.search, close: () => this.onSearch('close', undefined) });
+    list.push({ surface: this.viewer, close: () => this.onViewer('close') });
     list.push({ surface: this.insightsPanel, close: () => this.closeInsights() });
     const d = dir.clone().normalize();
     let best: { surface: Surface; close: () => void; hit: Vector3 } | null = null;
@@ -2942,16 +3104,17 @@ export class NetNoteApp {
   }
 
   /**
-   * Both hands close into fists and pull apart (or push together). With nothing selected that zooms
-   * the whole web about its centre; with a note in focus it opens that note out in an exploded view
-   * (its linked notes slide out along their links, the rest are pushed further and stay faint), and
-   * bringing the fists together closes it again. A readout between the hands shows how far. The
-   * response is damped, so the web never jumps under your hands.
+   * Both hands close into fists and move: the web turns with the line between your fists (swing them
+   * round each other, tilt them, as if holding a globe by two sides) and pulling them apart or pushing
+   * them together zooms it about its centre. With a note in focus, pulling apart opens that note out
+   * in an exploded view instead (its linked notes slide out along their links, the rest are pushed
+   * further and stay faint), and bringing the fists together closes it again; turning works the same.
+   * A readout between the hands shows how far. The response is damped, so the web never jumps.
    */
   private updatePull(eye: Vector3): void {
     const { left: l, right: r } = this.fists;
     const both = this.immersive && this.graphShown && l.on && r.on;
-    if (!both || this.mapHold || this.connect || this.panelDrag || this.manip.active || this.lens.active || this.writing) {
+    if (!both || this.connect || this.panelDrag || this.manip.active || this.lens.active || this.writing) {
       if (this.pull) {
         this.pull = null;
         this.sound.play('release', l.at.clone().lerp(r.at, 0.5), null);
@@ -2966,6 +3129,7 @@ export class NetNoteApp {
         scale0: this.graph.root.scale.x,
         spread0: this.graph.spread,
         mode: this.graph.selected ? 'spread' : 'zoom',
+        prev: r.at.clone().sub(l.at),
       };
       this.turn = null;
       this.glide = null;
@@ -2974,6 +3138,18 @@ export class NetNoteApp {
     }
     const p = this.pull;
     const ratio = d / p.d0;
+    // turning: the web follows the line between the fists (damped: part of the turn each frame)
+    const v = r.at.clone().sub(l.at);
+    if (v.length() > 0.04 && p.prev.length() > 0.04) {
+      const full = new Quaternion().setFromUnitVectors(p.prev.clone().normalize(), v.clone().normalize());
+      const step = new Quaternion().slerp(full, 0.5);
+      const root = this.graph.root;
+      root.updateMatrixWorld();
+      rotateAbout(root, this.graphCentreWorld(), step);
+      root.updateMatrixWorld();
+      // what was not turned yet is turned next frame
+      p.prev.applyQuaternion(step);
+    } else p.prev.copy(v);
     let label: string;
     if (p.mode === 'spread') {
       // fists brought together (closer than a hand's width): the view folds back up
@@ -3032,39 +3208,8 @@ export class NetNoteApp {
         }
       }
     }
-    const { left: l, right: r } = this.pinches;
-    if (this.menuPinch && (r.on || this.mapHold)) this.menuPinch.spoiled = true; // a two-hand hold, not the menu
-    if (l.grab && r.grab) {
-      const v = r.at.clone().sub(l.at);
-      if (!this.mapHold) {
-        this.mapHold = { prev: v };
-        this.minimap.held = true;
-        this.minimap.cancelPick();
-        this.turn = null;
-        this.glide = null;
-        this.manip.cancel();
-        this.sound.play('grab', centre, null);
-        return;
-      }
-      const prev = this.mapHold.prev;
-      if (v.length() < 0.01 || prev.length() < 0.01) return;
-      const root = this.graph.root;
-      root.updateMatrixWorld();
-      const pivot = this.graphCentreWorld();
-      const q = new Quaternion().setFromUnitVectors(prev.clone().normalize(), v.clone().normalize());
-      rotateAbout(root, pivot, q);
-      const want = Math.max(this.manip.minScale, Math.min(this.manip.maxScale, root.scale.x * (v.length() / prev.length())));
-      const k = want / root.scale.x;
-      root.position.sub(pivot).multiplyScalar(k).add(pivot);
-      root.scale.setScalar(want);
-      root.updateMatrixWorld();
-      this.mapHold.prev = v;
-      this.tourDone('move');
-    } else if (this.mapHold) {
-      this.mapHold = null;
-      this.minimap.held = false;
-      this.sound.play('release', centre, null);
-    }
+    if (this.menuPinch && this.pinches.right.on) this.menuPinch.spoiled = true; // a two-hand hold, not the menu
+    // (the map is not turned or zoomed with two hands any more: two fists turn and zoom the web itself)
   }
 
   /** A pinch made right at the hand map belongs to the map, not to the room behind it. */

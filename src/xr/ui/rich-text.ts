@@ -1,7 +1,9 @@
 /**
  * Markdown → laid-out lines of styled runs for canvas panels. Supports what notes actually use:
  * headings, paragraphs, bullet/numbered/task lists, quotes, code blocks, **bold**, `code`, [[links]]
- * and [markdown](links). Link runs carry their target so panels can make them clickable.
+ * and [markdown](links). Link runs carry their target so panels can make them clickable. A line that
+ * is just an embed (`![[picture.png]]`, `![alt](file.pdf)`) becomes an embed block: the panel draws the
+ * picture (or the PDF's first page) there.
  */
 import { parseFrontmatter } from '../../core/markdown/parse';
 import { font, type Ctx } from './draw';
@@ -16,7 +18,7 @@ export interface Run {
 }
 
 export interface Block {
-  kind: 'h1' | 'h2' | 'h3' | 'p' | 'li' | 'quote' | 'code' | 'blank';
+  kind: 'h1' | 'h2' | 'h3' | 'p' | 'li' | 'quote' | 'code' | 'blank' | 'embed';
   runs: Run[];
   /** list marker: "•", "1.", "☐", "☑" */
   marker?: string;
@@ -24,7 +26,9 @@ export interface Block {
 
 const INLINE = /(\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\])|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*([^*]+)\*\*)|(`([^`]+)`)|((?:^|(?<=\s))#[\p{L}\p{N}_/-]+)/gu;
 
-export function inlineRuns(text: string, exists: (target: string) => boolean = () => true): Run[] {
+export function inlineRuns(raw: string, exists: (target: string) => boolean = () => true): Run[] {
+  // an embed in the middle of a line reads as a link to it
+  const text = raw.replace(/!(\[\[)/g, '$1').replace(/!(\[[^\]]*\]\()/g, '$1');
   const runs: Run[] = [];
   let last = 0;
   for (const m of text.matchAll(INLINE)) {
@@ -62,6 +66,15 @@ export function parseBlocks(markdown: string, exists?: (target: string) => boole
     }
     if (inCode) {
       code.push(line);
+      continue;
+    }
+    const em = /^\s*!\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]*))?\]\]\s*$/.exec(line) ?? /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/.exec(line);
+    if (em) {
+      const wiki = line.trim().startsWith('![[');
+      const target = (wiki ? em[1]! : decodeURIComponent(em[2]!)).trim();
+      const label = ((wiki ? em[2] : em[1]) || target.split('/').pop() || target).trim();
+      // `![[x|300]]` is a width in Obsidian, not a caption
+      blocks.push({ kind: 'embed', runs: [{ text: /^\d+(x\d+)?$/.test(label) ? target.split('/').pop()! : label, style: 'link', target }] });
       continue;
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
@@ -132,11 +145,31 @@ function fontFor(kind: Block['kind'], style: RunStyle, s: TypeScale): string {
 
 const SPLIT = /[\u3000-〿぀-ヿ㐀-䶿一-鿿＀-￯]|[^\s\u3000-〿぀-ヿ㐀-䶿一-鿿＀-￯]+\s*|\s+/g;
 
-/** Lay blocks out into lines no wider than `width`. Coordinates are relative to the text box. */
-export function layout(ctx: Ctx, blocks: Block[], width: number, s: TypeScale = DEFAULT_SCALE): Line[] {
+/** Tallest an embedded picture is drawn (px), so one picture never fills the whole panel. */
+export const EMBED_MAX_H = 420;
+
+/**
+ * Lay blocks out into lines no wider than `width`. Coordinates are relative to the text box.
+ * `embed` gives a picture's height / width (null while unknown); without it embeds lay out as links.
+ */
+export function layout(ctx: Ctx, blocks: Block[], width: number, s: TypeScale = DEFAULT_SCALE, embed?: (target: string) => number | null): Line[] {
   const lines: Line[] = [];
   let y = 0;
   for (const b of blocks) {
+    if (b.kind === 'embed' && embed) {
+      const run = b.runs[0]!;
+      const aspect = embed(run.target!) ?? 0.56;
+      let w = width;
+      let h = Math.round(w * aspect);
+      if (h > EMBED_MAX_H) {
+        h = EMBED_MAX_H;
+        w = Math.round(h / aspect);
+      }
+      y += Math.round(s.body * 0.3);
+      lines.push({ y, h, pieces: [{ text: run.text, style: 'link', target: run.target, x: 0, w }], kind: 'embed' });
+      y += h + Math.round(s.body * 0.5);
+      continue;
+    }
     const px = b.kind === 'h1' ? s.h1 : b.kind === 'h2' ? s.h2 : b.kind === 'h3' ? s.h3 : s.body;
     const lh = Math.round(px * s.lineHeight);
     if (b.kind === 'blank') {
@@ -204,6 +237,7 @@ export function paintLines(
   clipBottom: number,
   s: TypeScale = DEFAULT_SCALE,
   hoverTarget: string | null = null,
+  drawEmbed?: (target: string, x: number, y: number, w: number, h: number, hover: boolean) => void,
 ): { target: string; x: number; y: number; w: number; h: number }[] {
   const links: { target: string; x: number; y: number; w: number; h: number }[] = [];
   ctx.save();
@@ -215,6 +249,12 @@ export function paintLines(
     const top = y0 + line.y;
     if (top + line.h < clipTop || top > clipBottom) continue;
     const mid = top + line.h / 2;
+    if (line.kind === 'embed') {
+      const p = line.pieces[0]!;
+      drawEmbed?.(p.target!, x0 + p.x, top, p.w, line.h, p.target === hoverTarget);
+      links.push({ target: p.target!, x: x0 + p.x, y: top, w: p.w, h: line.h });
+      continue;
+    }
     if (line.marker) {
       ctx.font = font(s.body, 700);
       ctx.fillStyle = COLORS.accent;

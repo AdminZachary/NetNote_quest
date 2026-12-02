@@ -146,6 +146,34 @@ export class Library extends Emitter<LibraryEvents> {
     );
   }
 
+  /** Which of `paths` the open library does not have (e.g. files added to the sample since it was seeded). */
+  async missing(paths: string[]): Promise<string[]> {
+    const have = new Set((await this.store.listFiles(this.requireMeta().id)).map((f) => f.path));
+    return paths.filter((p) => !have.has(p));
+  }
+
+  /** Add files to the open library (never replacing one it has) and open it again. Returns how many. */
+  async addFiles(files: ImportedFile[]): Promise<number> {
+    const meta = this.requireMeta();
+    const missing = new Set(await this.missing(files.map((f) => f.path)));
+    const add = files.filter((f) => missing.has(f.path));
+    if (!add.length) return 0;
+    const now = this.clock();
+    await this.store.putFiles(
+      add.map((f): StoredFile => ({
+        vaultId: meta.id,
+        path: f.path,
+        content: f.content,
+        blob: f.bytes ? new Blob([f.bytes as BlobPart]) : undefined,
+        mtime: f.mtime || now,
+        ctime: f.mtime || now,
+        size: f.content?.length ?? f.bytes?.byteLength ?? 0,
+      })),
+    );
+    await this.open(meta.id);
+    return add.length;
+  }
+
   async attachmentUrl(path: string): Promise<string | null> {
     const f = await this.store.getFile(this.requireMeta().id, path);
     return f?.blob ? URL.createObjectURL(f.blob) : null;

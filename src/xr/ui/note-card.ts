@@ -28,6 +28,17 @@ export interface CardModel {
   pinned: boolean;
   /** hanging on the thinking wall */
   onWall?: boolean;
+  /** pictures and PDFs embedded in the note */
+  media?: CardMedia;
+}
+
+/** How a card draws what a note embeds (`![[picture.png]]`, `![[paper.pdf]]`). */
+export interface CardMedia {
+  /** height / width of what `target` names (null while unknown or not a picture / PDF) */
+  aspect(target: string): number | null;
+  draw(ctx: Ctx, target: string, x: number, y: number, w: number, h: number, hover: boolean): void;
+  /** bumps when something finished loading */
+  readonly version: number;
 }
 
 const W = 1000;
@@ -134,12 +145,15 @@ export class NoteCard extends Surface {
     }
 
     // body (scrollable)
-    const key = n.path + '\u0000' + n.mtime;
+    const key = n.path + '\u0000' + n.mtime + '\u0000' + (m.media?.version ?? 0);
     if (key !== this.linesFor) {
+      const media = m.media;
       this.lines = layout(
         ctx,
         parseBlocks(n.content, (target) => m.resolve(target) !== null),
         W - PAD * 2,
+        undefined,
+        media ? (target) => media.aspect(target) : undefined,
       );
       this.linesFor = key;
     }
@@ -147,7 +161,18 @@ export class NoteCard extends Surface {
     this.maxScroll = Math.max(0, contentH - (BODY_BOTTOM - BODY_TOP) + 20);
     this.hit({ id: 'body', x: 0, y: BODY_TOP, w: W, h: BODY_BOTTOM - BODY_TOP, scroll: true });
     const hoverTarget = this.hover?.startsWith('link\u0000') ? this.hover.slice(5) : null;
-    const links = paintLines(ctx, this.lines, PAD, BODY_TOP + 10 - this.scrollY, BODY_TOP, BODY_BOTTOM, undefined, hoverTarget);
+    const media = m.media;
+    const links = paintLines(
+      ctx,
+      this.lines,
+      PAD,
+      BODY_TOP + 10 - this.scrollY,
+      BODY_TOP,
+      BODY_BOTTOM,
+      undefined,
+      hoverTarget,
+      media ? (target, x, y, w, h, hover) => media.draw(ctx, target, x, y, w, h, hover) : undefined,
+    );
     for (const l of links) if (l.y + l.h > BODY_TOP && l.y < BODY_BOTTOM) this.hit({ id: 'link', data: l.target, x: l.x, y: l.y, w: l.w, h: l.h });
     if (this.maxScroll > 0) {
       // scroll indicator + fade at the bottom edge

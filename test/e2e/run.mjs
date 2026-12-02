@@ -1237,6 +1237,123 @@ async function cardsInAir(browser) {
   await ctx.close();
 }
 
+/** Pictures and PDFs: in the sample, drawn in a note's card, and opened on their own panel. */
+async function media(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const lib = await page.evaluate(() => {
+    const v = window.netnote.library.vault;
+    return { files: [...v.attachments.keys()].sort(), note: v.notes.has('Spacing and sleep notes.md') };
+  });
+  check(
+    'the sample library comes with pictures, a PDF and a note that embeds them',
+    lib.note && lib.files.join() === 'Spacing and sleep.pdf,images/forgetting-curve.png,images/sleep-cycle.png',
+    JSON.stringify(lib),
+  );
+  await page.click('[data-testid=enter-vr]');
+  await page.waitForFunction(() => window.netnote.world.visibilityState.value !== 'non-immersive', null, { timeout: 20000 });
+  await page.waitForTimeout(800);
+  const card = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    app.select('Spacing and sleep notes.md');
+    const c = app.cards.find((x) => x.path === 'Spacing and sleep notes.md');
+    // pictures load, and the PDF's first page is rendered (pdf.js)
+    for (let i = 0; i < 60; i++) {
+      const items = ['images/forgetting-curve.png', 'images/sleep-cycle.png', 'Spacing and sleep.pdf'].map((p) =>
+        app.media.get(p, p.endsWith('.pdf') ? 'pdf' : 'image'),
+      );
+      if (items.every((m) => m.image || m.failed)) break;
+      await wait(150);
+    }
+    c.repaint();
+    const embeds = c.lines.filter((l) => l.kind === 'embed').map((l) => ({ target: l.pieces[0].target, w: Math.round(l.pieces[0].w), h: l.h }));
+    const img = app.media.get('images/forgetting-curve.png', 'image');
+    const pdf = app.media.get('Spacing and sleep.pdf', 'pdf');
+    // the picture is really painted on the card: sample a pixel inside it (not the plain panel)
+    const line = c.lines.find((l) => l.kind === 'embed' && l.pieces[0].target === 'forgetting-curve.png');
+    return {
+      embeds,
+      img: { w: img.image?.naturalWidth, aspect: img.aspect },
+      pdf: { pages: pdf.pages, first: !!pdf.image },
+      noBang: !c.lines.some((l) => l.pieces.some((p) => p.text.includes('!['))),
+      line: !!line,
+    };
+  });
+  check(
+    "a note's card draws the pictures it embeds (both ways of writing it) and the first page of an embedded PDF",
+    card.embeds.length === 3 &&
+      card.embeds.every((e) => e.h > 150) &&
+      card.img.w === 900 &&
+      Math.abs(card.img.aspect - 520 / 900) < 0.01 &&
+      card.pdf.pages === 3 &&
+      card.pdf.first &&
+      card.noBang,
+    JSON.stringify(card),
+  );
+  const view = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const c = app.cards.find((x) => x.path === 'Spacing and sleep notes.md');
+    // pinch the embedded PDF on the card: it opens on the viewer
+    app.onCard(c, 'link', 'Spacing and sleep.pdf');
+    for (let i = 0; i < 40 && !app.viewer.model?.image; i++) await wait(100);
+    const opened = { visible: app.viewer.mesh.visible, path: app.viewer.path, pages: app.viewer.model?.pages, page: app.viewer.model?.page };
+    app.onViewer('next');
+    for (let i = 0; i < 40 && !(app.viewer.model.page === 2 && app.viewer.model.image); i++) await wait(100);
+    const second = { page: app.viewer.model.page, image: !!app.viewer.model.image };
+    app.onViewer('next');
+    app.onViewer('next'); // past the last page: stays on 3
+    for (let i = 0; i < 40 && !app.viewer.model.image; i++) await wait(100);
+    const last = app.viewer.model.page;
+    // a picture's star in the web opens it too
+    app.select('images/sleep-cycle.png');
+    for (let i = 0; i < 40 && !app.viewer.model?.image; i++) await wait(100);
+    const pic = { path: app.viewer.path, kind: app.viewer.model.kind, frame: !!app.viewer.frame, selected: app.graph.selected };
+    app.onViewer('close');
+    return { opened, second, last, pic, closed: !app.viewer.mesh.visible };
+  });
+  check(
+    'pinching an embedded PDF opens it on its own panel; ▶ turns the pages (and stops at the last)',
+    view.opened.visible &&
+      view.opened.path === 'Spacing and sleep.pdf' &&
+      view.opened.pages === 3 &&
+      view.second.page === 2 &&
+      view.second.image &&
+      view.last === 3,
+    JSON.stringify(view),
+  );
+  check(
+    'a picture opens from its star in the web; × closes the panel',
+    view.pic.path === 'images/sleep-cycle.png' && view.pic.frame && view.closed,
+    JSON.stringify(view.pic),
+  );
+  // closing the card leaves the web with no focus; a pinch on empty space unfocuses too
+  const focus = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    app.select('Sleep.md');
+    await new Promise((res) => setTimeout(res, 400));
+    app.select('Memory.md');
+    await new Promise((res) => setTimeout(res, 400));
+    const c = app.cards.find((x) => x.path === 'Memory.md');
+    app.closeCard(c);
+    const afterClose = app.graph.selected;
+    app.graph.setSelected('Sleep.md');
+    app.unfocus();
+    return { afterClose, afterUnfocus: app.graph.selected };
+  });
+  check(
+    'closing a card leaves the web with no note in focus (it does not jump to another one); unfocus clears it',
+    focus.afterClose === null && focus.afterUnfocus === null,
+    JSON.stringify(focus),
+  );
+  check('no page errors (pictures and PDFs)', errors.length === 0, errors[0]);
+  await ctx.close();
+}
+
 async function insights(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
   const page = await ctx.newPage();
@@ -1741,6 +1858,44 @@ async function handsDirect(browser) {
     z.mode === 'zoom' && z.readout && z.scale > s0 * 1.4,
     JSON.stringify({ ...z, s0 }),
   );
+  // two fists swung round each other (the right one forward, the left one back, then tilted): the web turns with them
+  const turn = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const d = window.IWER_DEVICE;
+    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+    const s = Math.SQRT1_2;
+    for (const [h, sx] of [
+      [d.hands.left, -1],
+      [d.hands.right, 1],
+    ]) {
+      h.position.set(sx * 0.12, 1.15, -0.3);
+      h.quaternion.set(-s, 0, 0, s);
+      h.updatePinchValue(0);
+    }
+    await wait(200);
+    app.fistOverride = { left: true, right: true };
+    await wait(150);
+    const q0 = app.graph.root.quaternion.clone();
+    const s0 = app.graph.root.scale.x;
+    // 40° about the vertical: the line between the fists swings round
+    for (let k = 1; k <= 10; k++) {
+      const a = ((40 * Math.PI) / 180) * (k / 10);
+      d.hands.right.position.set(0.12 * Math.cos(a), 1.15, -0.3 - 0.12 * Math.sin(a));
+      d.hands.left.position.set(-0.12 * Math.cos(a), 1.15, -0.3 + 0.12 * Math.sin(a));
+      await wait(60);
+    }
+    await wait(600);
+    const turned = app.graph.root.quaternion.angleTo(q0);
+    const scale = app.graph.root.scale.x / s0;
+    app.fistOverride = null;
+    await wait(300);
+    return { turned: (turned * 180) / Math.PI, scale };
+  });
+  check(
+    'two fists swung round each other turn the web with them (the same distance apart: no zoom)',
+    turn.turned > 30 && turn.turned < 50 && Math.abs(turn.scale - 1) < 0.05,
+    JSON.stringify(turn),
+  );
   await page.evaluate(() => window.netnote.app.graph.setSelected('Memory.md'));
   const sp = await pull(0.08, 0.16);
   check('with a note selected, the same pull spreads its context open instead', sp.mode === 'spread' && sp.spread > 1.5, JSON.stringify(sp));
@@ -1845,7 +2000,7 @@ async function handsDirect(browser) {
     return app.minimap.group.position.distanceTo(a);
   });
   check('the map stays fixed where it appeared', still < 0.01, `${still.toFixed(3)} m`);
-  // hold the map in both hands: pinch at its left and right edges, then pull apart and turn
+  // pinching the map in both hands and pulling apart / turning: nothing happens to the web any more
   const hold = await page.evaluate(async () => {
     const { app } = window.netnote;
     const m = app.minimap.group.position.clone();
@@ -1909,12 +2064,11 @@ async function handsDirect(browser) {
     return { held, s0, s1, turned, keptWhileHeld, after: app.minimap.held, goneAfter: !app.minimap.visible };
   });
   check(
-    'pinching the map with both hands takes hold of it; pulling apart zooms and turning turns the big graph',
-    hold.held && hold.s1 > hold.s0 * 1.4 && hold.turned > 0.15 && !hold.after,
+    'pinching the map with both hands no longer turns or zooms the web (two fists do that now)',
+    !hold.held && Math.abs(hold.s1 / hold.s0 - 1) < 0.05 && hold.turned < 0.03,
     `zoom ×${(hold.s1 / hold.s0).toFixed(2)}, turned ${((hold.turned * 180) / Math.PI).toFixed(0)}°`,
   );
-  check('while both hands still pinch, the map stays even with the palm turned away', hold.keptWhileHeld);
-  check("the guide's map step (3/7) is done once you zoom or turn the map with both hands", await page.evaluate(() => window.netnote.app.tour.move === true));
+  check("the guide's move step is done once you turn or zoom with two fists", await page.evaluate(() => window.netnote.app.tour.move === true));
   check('letting go with the palm turned away puts the map away', hold.goneAfter, JSON.stringify(hold));
   await palm(true);
   await page.waitForTimeout(1000);
@@ -2226,7 +2380,7 @@ const server = process.env.E2E_URL ? null : await createServer({ server: { port:
 await server?.listen();
 const browser = await launch();
 try {
-  const all = { firstRun, desktop, immersive, wall, cardsInAir, insights, editing, explore, mixedReality, handsDirect };
+  const all = { firstRun, desktop, immersive, wall, cardsInAir, media, insights, editing, explore, mixedReality, handsDirect };
   // E2E_ONLY=wall,cardsInAir runs just those scenarios (while working on them)
   const only = process.env.E2E_ONLY?.split(',');
   for (const [name, run] of Object.entries(all)) if (!only || only.includes(name)) await run(browser);

@@ -1,6 +1,6 @@
 {
   "name": "netnote",
-  "version": "0.34.0",
+  "version": "0.35.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -26,6 +26,7 @@
     "@pmndrs/uikit-lucide": "^1.0.74",
     "d3-force-3d": "^3.0.6",
     "fflate": "^0.8.3",
+    "pdfjs-dist": "4.10.38",
     "three": "npm:super-three@0.181.0"
   },
   "devDependencies": {

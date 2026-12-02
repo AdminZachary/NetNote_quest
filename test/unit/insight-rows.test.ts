@@ -9,7 +9,9 @@ import { Vault } from '../../src/core/vault/vault';
 const dir = join(__dirname, '../../sample-vault');
 const vault = Vault.from(
   'Sample',
-  readdirSync(dir).map((f) => ({ path: f, content: readFileSync(join(dir, f), 'utf8'), mtime: 1 })),
+  readdirSync(dir)
+    .filter((f) => /\.(md|canvas)$/.test(f))
+    .map((f) => ({ path: f, content: readFileSync(join(dir, f), 'utf8'), mtime: 1 })),
 );
 const ins = computeInsights(vault);
 const g = vault.graph();
