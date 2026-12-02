@@ -1354,10 +1354,10 @@ async function cardsInAir(browser) {
     JSON.stringify(thrown),
   );
   check(
-    "thrown away, the stack is crushed into a ball of light whose points stream back each to its own note's star, and every panel in it closes (the hand opening is not taken for a flick; the ray comes back)",
+    "thrown away, the stack is pressed together and dissolves into points that stream back each to its own note's star, and every panel in it closes (the hand opening is not taken for a flick; the ray comes back)",
     thrown.gate &&
       thrown.crushing === thrown.names.length &&
-      thrown.mid.every((x) => x < 0.6) &&
+      thrown.mid.every((x) => x < 0.85) &&
       thrown.left.length === 0 &&
       [...thrown.homed].sort().join() === [...thrown.names].sort().join(),
     JSON.stringify(thrown),

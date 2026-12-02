@@ -3392,8 +3392,8 @@ export class NetNoteApp {
   private crushes: { panels: { c: Panel; from: Vector3; scale: number }[]; at: Vector3; vel: Vector3; t0: number }[] = [];
 
   /**
-   * Throw away `panels`: they shrink together into a small bright ball where the hand let go, carried
-   * a little along the throw, then it bursts into points of light that blow away and fade. Returns
+   * Throw away `panels`: they draw together and shrink to half where the hand let go, carried
+   * a little along the throw, then each dissolves into points that stream back to its star. Returns
    * what closed (tests).
    */
   crush(panels: Panel[], at: Vector3, vel: Vector3): string[] {
@@ -3426,9 +3426,9 @@ export class NetNoteApp {
       const ball = cr.at.clone().addScaledVector(cr.vel, 0.08 * t);
       cr.panels.forEach(({ c, from, scale }, i) => {
         c.mesh.position.copy(from).lerp(ball, k);
-        // pressed flat and narrow, the ones behind a touch later
+        // pressed smaller, the ones behind a touch later
         const kk = Math.min(1, k * (1 + i * 0.08));
-        c.mesh.scale.set(scale * (1 - 0.9 * kk), scale * (1 - 0.94 * kk), 1);
+        c.mesh.scale.set(scale * (1 - 0.5 * kk), scale * (1 - 0.5 * kk), 1);
         c.mesh.material.opacity = 1;
       });
       if (t < 1) continue;
@@ -3446,11 +3446,8 @@ export class NetNoteApp {
     const star = path ? this.graph.worldPos(path) : null;
     if (!reduceMotion() && c.mesh.visible) {
       if (star) {
-        // the cloud starts a little larger than the ball (leave() samples in the mesh's own, squashed frame)
-        const { x: sx, y: sy } = c.mesh.scale;
-        const w = (c.widthM * Math.max(sx, 0.3)) / Math.max(sx, 1e-3);
-        const h = (c.heightM * Math.max(sy, 0.3)) / Math.max(sy, 1e-3);
-        this.materializer.leave(c.mesh, w, h, star, this.graph.colorOf(path!));
+        // the same card-shaped cloud a closing card streams home as (sampled over the pressed card)
+        this.materializer.leave(c.mesh, c.widthM, c.heightM, star, this.graph.colorOf(path!));
         this.crushHomed.push(path!);
       } else this.shatter.burst(c.mesh, c.widthM, c.heightM, c.canvas, vel.clone().normalize(), at);
     }
