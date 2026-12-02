@@ -169,7 +169,7 @@ export const THROW_SPEED = 1.0;
 /** ms between one thrown panel breaking up and the next behind it */
 const CRUSH_STEP_MS = 70;
 /** a fist must be held this long on a stack before it takes hold (a flick's wind-up is shorter) */
-const GRAB_HOLD_MS = 200;
+const GRAB_HOLD_MS = 300;
 
 type WriteMode =
   | { kind: 'new' }
@@ -1186,7 +1186,20 @@ export class NetNoteApp {
       draw: (ctx, target, x, y, w, h, hover) => {
         const m = info(target);
         const name = target.split('/').pop() ?? target;
-        return drawMedia(ctx, m, name, x, y, w, h, hover, { loading: m ? tr.mediaLoading : tr.mediaMissing, failed: tr.mediaFailed, pdf: tr.mediaPdf });
+        const g = m?.kind === 'pdf' ? this.media.progress(m.path) : null;
+        const progress = g ? { p: g.p, text: tr.loadStage(g.stage, g.page) } : null;
+        return drawMedia(
+          ctx,
+          m,
+          name,
+          x,
+          y,
+          w,
+          h,
+          hover,
+          { loading: m ? tr.mediaLoading : tr.mediaMissing, failed: tr.mediaFailed, pdf: tr.mediaPdf },
+          progress,
+        );
       },
       get version() {
         return media.version;
@@ -1280,6 +1293,7 @@ export class NetNoteApp {
       return;
     }
     const page = m.page;
+    m.progress = () => this.media.progress(m.path, m.page);
     void this.media.doc(m.path).then((doc) => {
       if (viewer.model !== m) return;
       m.pages = doc?.numPages ?? 0;
@@ -3188,6 +3202,9 @@ export class NetNoteApp {
         panels,
         deck: deck ?? null,
         offset: base.p.clone().sub(f.at),
+        from: f.at.clone(),
+        base0: base.p.clone(),
+        gain: this.grabGain(base.p, f.at),
         trail: [{ t: now, p: f.at.clone() }],
         t0: now,
         q: base.q.clone(),
@@ -3207,7 +3224,9 @@ export class NetNoteApp {
     if (f.on) {
       g.trail.push({ t: now, p: f.at.clone() });
       while (g.trail.length > 2 && now - g.trail[1]!.t > 320) g.trail.shift();
-      const to = f.at.clone().add(g.offset);
+      // the stack moves as far as the hand, scaled by how far off it is (a stack across the room crosses
+      // the room for an arm's sweep; one at hand moves with the hand)
+      const to = g.base0.clone().addScaledVector(f.at.clone().sub(g.from), g.gain);
       if (g.deck && this.decks.decks.includes(g.deck)) g.deck.base.p.copy(to);
       else {
         const c = alive[0]!;
@@ -3249,11 +3268,21 @@ export class NetNoteApp {
     }
   }
 
+  /** How much further a held stack moves than the hand: its distance from you over the hand's (1–6). */
+  private grabGain(at: Vector3, hand: Vector3): number {
+    const eye = this.headPose().pos;
+    return Math.min(6, Math.max(1, at.distanceTo(eye) / Math.max(0.25, hand.distanceTo(eye))));
+  }
+
   private grab: {
     hand: 'left' | 'right';
     panels: Panel[];
     deck: { base: CardPose; cards: Panel[] } | null;
     offset: Vector3;
+    /** the fist and the stack where it was taken, and how much further the stack moves than the hand */
+    from: Vector3;
+    base0: Vector3;
+    gain: number;
     trail: { t: number; p: Vector3 }[];
     t0: number;
     q: Quaternion;
@@ -3435,7 +3464,17 @@ export class NetNoteApp {
     const star = path ? this.graph.worldPos(path) : null;
     if (!reduceMotion() && c.mesh.visible) {
       const s = c.mesh.scale;
-      this.shatter.burst(c.mesh, c.widthM * s.x, c.heightM * s.y, c.canvas, vel.clone().normalize(), null, star, star ? this.graph.colorOf(path!) : undefined);
+      this.shatter.burst(
+        c.mesh,
+        c.widthM * s.x,
+        c.heightM * s.y,
+        c.canvas,
+        vel.clone().normalize(),
+        null,
+        star,
+        star ? this.graph.colorOf(path!) : undefined,
+        2.6,
+      );
       if (star) this.crushHomed.push(path!);
     }
     // gone at once (closeCard must not send a second stream)
@@ -3481,6 +3520,9 @@ export class NetNoteApp {
     return best;
   }
 
+  /** The note whose flicked-away light last went home (tests). */
+  flickHomed: string | null = null;
+
   /** Blow away the panel a flick is aimed at; returns which one (for the tests), or null. */
   flickAway(from: Vector3, dir: Vector3): string | null {
     let target = this.flickTarget(from, dir);
@@ -3495,7 +3537,21 @@ export class NetNoteApp {
         hit: top.mesh.getWorldPosition(new Vector3()),
       };
     const s = target.surface;
-    if (!reduceMotion()) this.shatter.burst(s.mesh, s.widthM * s.mesh.scale.x, s.heightM * s.mesh.scale.y, s.canvas, dir, target.hit);
+    // a note's (or a file in the web's) light flies off with the flick, then back into its own star
+    const path = s instanceof NoteCard ? s.path : s instanceof FileViewer ? s.model?.path : null;
+    const star = path ? this.graph.worldPos(path) : null;
+    if (!reduceMotion())
+      this.shatter.burst(
+        s.mesh,
+        s.widthM * s.mesh.scale.x,
+        s.heightM * s.mesh.scale.y,
+        s.canvas,
+        dir,
+        target.hit,
+        star,
+        star ? this.graph.colorOf(path!) : undefined,
+      );
+    if (star) this.flickHomed = path!;
     this.sound.play('whoosh', s.mesh.getWorldPosition(new Vector3()), this.world.session);
     // gone at once (so a closing card does not also stream back into its star)
     s.mesh.visible = false;

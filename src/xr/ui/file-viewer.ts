@@ -6,7 +6,7 @@ import { t } from '../../app/i18n';
 import type { FileKind } from '../../core/vault/vault';
 import { COLORS } from '../theme';
 import { drawButton, fit, font, panelBackground, roundRect, type Ctx } from './draw';
-import { drawLoading, type Drawable } from './media';
+import { drawLoading, type Drawable, type LoadProgress } from './media';
 import { Surface } from './surface';
 
 export interface ViewerModel {
@@ -21,6 +21,8 @@ export interface ViewerModel {
   failed?: boolean;
   /** a PDF page is being rendered (the one shown is the page before) */
   turning?: boolean;
+  /** how far the PDF (its page) has got loading */
+  progress?: () => LoadProgress | null;
 }
 
 const W = 1000;
@@ -45,6 +47,12 @@ export class FileViewer extends Surface {
   set(m: ViewerModel): void {
     this.model = m;
     this.invalidate();
+  }
+
+  /** The progress line under the loading animation (PDFs). */
+  private progressLine(): { p: number; text: string } | null {
+    const g = this.model?.progress?.();
+    return g ? { p: g.p, text: t().loadStage(g.stage, g.page) } : null;
   }
 
   /** Still loading (the panel animates: paint it again soon)? */
@@ -102,7 +110,7 @@ export class FileViewer extends Surface {
         ctx.fillStyle = 'rgba(4, 12, 18, 0.62)';
         ctx.fill();
         ctx.restore();
-        drawLoading(ctx, 'pdf', tr.mediaLoading, f.x, f.y, f.w, f.h);
+        drawLoading(ctx, 'pdf', tr.mediaLoading, f.x, f.y, f.w, f.h, undefined, this.progressLine());
       }
       // pinching the page turns to the next one
       if (m.kind === 'pdf') this.hit({ id: 'next', ...f });
@@ -119,7 +127,7 @@ export class FileViewer extends Surface {
       ctx.fillStyle = 'rgba(255,255,255,0.04)';
       ctx.fill();
       ctx.restore();
-      drawLoading(ctx, m.kind, tr.mediaLoading, PAD, TOP, W - PAD * 2, bh);
+      drawLoading(ctx, m.kind, tr.mediaLoading, PAD, TOP, W - PAD * 2, bh, undefined, this.progressLine());
     }
 
     if (m.kind === 'pdf') {

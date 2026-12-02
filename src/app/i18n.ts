@@ -77,6 +77,8 @@ const en = {
   mediaMissing: 'Not in this library',
   mediaFailed: 'Cannot open this file',
   mediaPdf: (n: number) => (n ? `PDF, ${n} pages · pinch to read` : 'PDF · pinch to read'),
+  loadStage: (stage: 'read' | 'engine' | 'parse' | 'render', page = 1): string =>
+    stage === 'read' ? 'Reading the file' : stage === 'engine' ? 'Starting the PDF reader' : stage === 'parse' ? 'Opening the PDF' : `Drawing page ${page}`,
   viewerPdf: (n: number) => (n ? `PDF · ${n} pages · ◀ ▶ or pinch the page to turn` : 'PDF'),
   viewerImage: 'Picture',
   wallLinks: (n: number) => `${n} links inside`,
@@ -401,6 +403,8 @@ const zh: Dict = {
   mediaMissing: '库里没有这个文件',
   mediaFailed: '打不开这个文件',
   mediaPdf: (n) => (n ? `PDF，共 ${n} 页 · 捏一下阅读` : 'PDF · 捏一下阅读'),
+  loadStage: (stage, page = 1) =>
+    stage === 'read' ? '读取文件' : stage === 'engine' ? '启动 PDF 阅读器' : stage === 'parse' ? '解析文档' : `渲染第 ${page} 页`,
   viewerPdf: (n) => (n ? `PDF · 共 ${n} 页 · ◀ ▶ 或捏页面翻页` : 'PDF'),
   viewerImage: '图片',
   wallLinks: (n) => `组内链接 ${n}`,

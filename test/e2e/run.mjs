@@ -1264,11 +1264,11 @@ async function cardsInAir(browser) {
     const flicked = app.flickAway(from, aimAt.clone().sub(from).normalize());
     await wait(100);
     const left = app.decks.of(behind)?.cards.map((c) => c.path) ?? [behind.path];
-    return { before, flicked, left };
+    return { before, flicked, left, homed: app.flickHomed };
   });
   check(
-    'a flick at a stack of cards blows away the one on top first, even aimed at one behind',
-    gone.flicked === gone.before[0] && gone.left.length === gone.before.length - 1 && !gone.left.includes(gone.flicked),
+    'a flick at a stack of cards blows away the one on top first, even aimed at one behind (its light then goes back into its star)',
+    gone.flicked === gone.before[0] && gone.left.length === gone.before.length - 1 && !gone.left.includes(gone.flicked) && gone.homed === gone.flicked,
     JSON.stringify(gone),
   );
   // one hand closes on the stack (a fist), carries it, and throws it away: crushed into light, gone
@@ -1300,11 +1300,16 @@ async function cardsInAir(browser) {
     app.fistOverride = { left: false, right: true };
     // a fist only takes hold once held a moment (a flick's wind-up, the thumb holding a finger back, is
     // quicker); meanwhile the stack it points at lights up, and the fist has no ray (it clicks nothing)
-    await wait(80);
+    await wait(120);
     const early = !!app.grab;
     const hover = app.grabHover.length;
-    const noRayYet = app.rayHidden.right;
-    await wait(330);
+    // (the ray goes on the next frame the fist is seen; the emulator draws few)
+    let noRayYet = app.rayHidden.right;
+    for (const t0 = performance.now(); !noRayYet && !app.grab && performance.now() - t0 < 300;) {
+      await wait(20);
+      noRayYet = app.rayHidden.right;
+    }
+    await wait(450);
     const held = !!app.grab && app.grab.panels.length === names.length;
     // and it shows it is held: squeezed smaller, a ring of light round the fist
     const look = {
@@ -1340,7 +1345,7 @@ async function cardsInAir(browser) {
     return { gate, names, hover, early, held, look, carried, crushing, burst, left, homed, letGo: app.lastLetGo };
   });
   check(
-    'a fist with its ray on a stack (from afar) lights its edges and loses its ray; held a moment it takes the stack, visibly (squeezed, light where it was taken), and the stack comes along',
+    'a fist with its ray on a stack (from afar) lights its edges and loses its ray; held 0.3 s it takes the stack, visibly (squeezed, light where it was taken), and the stack comes along, further than the hand moved (it is further off)',
     thrown.names.length >= 2 &&
       thrown.hover === thrown.names.length &&
       !thrown.early &&
@@ -1350,7 +1355,7 @@ async function cardsInAir(browser) {
       thrown.look.squeeze < 0.97 &&
       thrown.look.glow &&
       thrown.look.scale < 0.97 &&
-      thrown.carried > 0.05,
+      thrown.carried > 0.1,
     JSON.stringify(thrown),
   );
   check(
@@ -1675,6 +1680,32 @@ async function media(browser) {
     return { loading, changed: diff(a, b) };
   });
   check('a loading PDF animates on its panel', anim.loading && anim.changed > 50, JSON.stringify(anim));
+  // and it shows how far it has got: what it is doing and a percentage that climbs, gone once the page is up
+  const prog = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const path = 'Spacing and sleep.pdf';
+    app.media.clear();
+    const seen = [];
+    let done = false;
+    const pg = app.media.page(path, 1).then((c) => {
+      done = !!c;
+    });
+    while (!done && seen.length < 2000) {
+      const g = app.media.progress(path, 1);
+      if (g) seen.push([g.stage, +g.p.toFixed(3)]);
+      await new Promise((res) => setTimeout(res, 5));
+    }
+    await pg;
+    const stages = [...new Set(seen.map((x) => x[0]))];
+    const ps = seen.map((x) => x[1]);
+    const rising = ps.every((p, i) => i === 0 || p >= ps[i - 1] - 1e-6);
+    return { stages, first: ps[0], last: ps[ps.length - 1], rising, after: app.media.progress(path, 1), done };
+  });
+  check(
+    'a loading PDF shows its progress: the step it is on and a percentage that only climbs, gone once its page is drawn',
+    prog.done && prog.stages.includes('render') && prog.stages.length >= 2 && prog.rising && prog.last > prog.first && prog.after === null,
+    JSON.stringify(prog),
+  );
   check('no page errors (pictures and PDFs)', errors.length === 0, errors[0]);
   await ctx.close();
 }

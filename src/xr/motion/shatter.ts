@@ -111,6 +111,7 @@ export class Shatter {
     hit: Vector3 | null = null,
     home: Vector3 | null = null,
     homeColor = '#5ff2ff',
+    fling = 1,
   ): void {
     panel.updateWorldMatrix(true, false);
     const cols = 64;
@@ -118,11 +119,8 @@ export class Shatter {
     const pic = samplePicture(canvas, cols, rows);
     const centre = new Vector3().setFromMatrixPosition(panel.matrixWorld);
     const from = hit ?? centre;
-    // a thrown panel (one going home) is flung much further than a flicked one
-    const push = dir
-      .clone()
-      .normalize()
-      .multiplyScalar(home ? 2.6 : 1);
+    // `fling`: a thrown panel goes much further than a flicked one
+    const push = dir.clone().normalize().multiplyScalar(fling);
     const p0: number[] = [];
     const col: number[] = [];
     const p = new Vector3();
