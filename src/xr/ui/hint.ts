@@ -15,7 +15,10 @@ const H = 330;
 const GLYPH = 290;
 
 /** Which movement the animation shows. */
-export type Gesture = 'none' | 'pinch' | 'drag' | 'palm' | 'look' | 'menu' | 'tap' | 'twohand' | 'clap';
+export type Gesture = 'none' | 'pinch' | 'drag' | 'palm' | 'look' | 'menu' | 'tap' | 'twohand' | 'clap' | 'ring' | 'fist' | 'flick';
+
+/** gestures drawn only on the card (no ghost hands for them in 3D) */
+const CARD_ONLY: Gesture[] = ['clap', 'ring', 'fist', 'flick'];
 
 export class Hint extends Surface {
   text = '';
@@ -52,7 +55,7 @@ export class Hint extends Surface {
 
   /** The ghost hands under the card (not for a clap: the card's own drawing shows it, nothing floats on your desk). */
   private ghost(): Gesture {
-    return this.text && !this.controller && this.gesture !== 'clap' ? this.gesture : 'none';
+    return this.text && !this.controller && !CARD_ONLY.includes(this.gesture) ? this.gesture : 'none';
   }
 
   setController(on: boolean): void {
@@ -438,6 +441,171 @@ function drawGesture(ctx: Ctx, g: Gesture, ctrl: boolean, cx: number, cy: number
       } else {
         hand(ctx, mx - spread - 10, cy + 55, 0.8, grab, 0, true);
         hand(ctx, mx + spread + 10, cy + 55, 0.8, grab);
+      }
+      break;
+    }
+    case 'ring': {
+      // thumb and index close into a ring (gold motes gather on it), then a soft cone of gold light
+      // shines out and a dashed gold thread appears between two stars it falls on
+      const period = 3.4;
+      const ph = (time % period) / period;
+      const close = ease(clamp01(ph / 0.25));
+      const light = ph < 0.3 ? 0 : ph < 0.85 ? ease(clamp01((ph - 0.3) / 0.15)) : 1 - ease(clamp01((ph - 0.85) / 0.15));
+      const s = 1.05;
+      const hx = cx - 55;
+      const hy = cy + 60;
+      hand(ctx, hx, hy, s, close);
+      // where the ring is (between the index and thumb tips, as hand() draws them)
+      const rx = hx - 21 * s;
+      const ry = hy - 42 * s;
+      // motes closing in
+      if (ph < 0.32) {
+        const k = 1 - close;
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2 + time * 3;
+          const r = 14 + 40 * k;
+          ctx.beginPath();
+          ctx.arc(rx + Math.cos(a) * r, ry + Math.sin(a) * r, 4, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255,232,176,${0.4 + 0.5 * close})`;
+          ctx.fill();
+        }
+      }
+      if (light > 0) {
+        // the cone, towards the upper right
+        const tx = cx + 95;
+        const ty = cy - 95;
+        const ang = Math.atan2(ty - ry, tx - rx);
+        const len = Math.hypot(tx - rx, ty - ry) * 1.25;
+        const spread = 0.3;
+        const g = ctx.createRadialGradient(rx, ry, 4, rx, ry, len);
+        g.addColorStop(0, `rgba(255,232,176,${0.55 * light})`);
+        g.addColorStop(0.5, `rgba(255,209,102,${0.25 * light})`);
+        g.addColorStop(1, 'rgba(217,164,65,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry);
+        ctx.arc(rx, ry, len, ang - spread, ang + spread);
+        ctx.closePath();
+        ctx.fill();
+        // two stars in the light, and the hidden thread between them
+        const ax = tx - 38;
+        const ay = ty + 22;
+        const bx = tx + 22;
+        const by = ty - 28;
+        ctx.strokeStyle = `rgba(255,209,102,${light})`;
+        ctx.lineWidth = 5;
+        ctx.setLineDash([10, 9]);
+        ctx.lineDashOffset = -time * 30;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(ax + (bx - ax) * light, ay + (by - ay) * light);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        star(ctx, ax, ay, 11, COLORS.accent, light);
+        star(ctx, bx, by, 11, '#ffb86b', light);
+      }
+      // the ring itself, lit gold once closed
+      ctx.beginPath();
+      ctx.arc(rx, ry, 13, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(255,209,102,${0.3 + 0.7 * close})`;
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      break;
+    }
+    case 'fist': {
+      // a stack of panels; a fist closes on it (the ray points at it), carries it, throws it to the
+      // right: it breaks into points that fly off, then home to a star
+      const period = 3.8;
+      const ph = (time % period) / period;
+      const close = ease(clamp01(ph / 0.15));
+      const carry = ph < 0.18 ? 0 : ease(clamp01((ph - 0.18) / 0.27));
+      const thrown = ph > 0.5;
+      const fly = clamp01((ph - 0.5) / 0.25);
+      const home = clamp01((ph - 0.72) / 0.25);
+      const sx = cx - 25 + carry * 30;
+      const sy = cy - 70 - carry * 10;
+      const starX = cx - 95;
+      const starY = cy - 105;
+      star(ctx, starX, starY, 11, COLORS.accent, home);
+      if (!thrown) {
+        for (let i = 2; i >= 0; i--) {
+          roundRect(ctx, sx - 52 + i * 8, sy - 34 - i * 8, 104, 68, 10);
+          ctx.fillStyle = 'rgba(94,231,255,0.10)';
+          ctx.fill();
+          ctx.strokeStyle = close > 0.5 ? `rgba(255,209,102,${0.6 + 0.4 * close})` : 'rgba(94,231,255,0.6)';
+          ctx.lineWidth = 4;
+          ctx.stroke();
+        }
+      } else {
+        // points flung to the right, then curving back to the star
+        for (let i = 0; i < 26; i++) {
+          const a = (i / 26) * Math.PI * 2;
+          const ox = sx + Math.cos(a) * 30 + fly * (90 + (i % 5) * 12);
+          const oy = sy + Math.sin(a) * 20 - fly * (i % 7) * 4;
+          const k = ease(clamp01(home * 1.2 - (i % 4) * 0.05));
+          const x = ox + (starX - ox) * k;
+          const y = oy + (starY - oy) * k - Math.sin(Math.PI * k) * 30;
+          ctx.beginPath();
+          ctx.arc(x, y, 4, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255,245,222,${1 - 0.7 * k})`;
+          ctx.fill();
+        }
+      }
+      // the fist under the stack (a palm with the fingers folded over it), moving with it then flinging right
+      const fx = (thrown ? sx + 40 * ease(clamp01((ph - 0.5) / 0.12)) : sx) + 10;
+      const fy = cy + 55;
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#e8f1ff';
+      roundRect(ctx, -34, -18 + 10 * (1 - close), 68, 58 - 10 * (1 - close), 22);
+      ctx.fillStyle = 'rgba(232,241,255,0.10)';
+      ctx.fill();
+      ctx.stroke();
+      for (let i = 0; i < 4; i++) {
+        ctx.beginPath();
+        const kx = -24 + i * 16;
+        ctx.arc(kx, -18 + 10 * (1 - close), 8, Math.PI, 0);
+        ctx.stroke();
+      }
+      ctx.restore();
+      if (!thrown) ray(ctx, fx - 10, fy - 20, sx, sy + 20);
+      break;
+    }
+    case 'flick': {
+      // a panel; the middle finger held by the thumb snaps out towards it: it breaks into light
+      const period = 2.8;
+      const ph = (time % period) / period;
+      const hold = ph < 0.4 ? ease(clamp01(ph / 0.3)) : 0;
+      const burst = ph > 0.42 ? clamp01((ph - 0.42) / 0.45) : 0;
+      const px = cx + 40;
+      const py = cy - 80;
+      if (!burst) {
+        roundRect(ctx, px - 55, py - 38, 110, 76, 10);
+        ctx.fillStyle = 'rgba(94,231,255,0.12)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(94,231,255,0.75)';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      } else {
+        for (let i = 0; i < 30; i++) {
+          const a = (i / 30) * Math.PI * 2;
+          const r = 20 + burst * (50 + (i % 6) * 10);
+          ctx.beginPath();
+          ctx.arc(px + Math.cos(a) * r * 1.3 + burst * 40, py + Math.sin(a) * r * 0.8 - burst * 20, 4, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(94,231,255,${1 - burst})`;
+          ctx.fill();
+        }
+      }
+      hand(ctx, cx - 50, cy + 60, 1.05, hold);
+      // the snap: a short arc of motion from the fingertip towards the panel
+      if (ph > 0.38 && ph < 0.6) {
+        const k = clamp01((ph - 0.38) / 0.22);
+        ctx.strokeStyle = `rgba(255,209,102,${1 - k})`;
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.arc(cx - 50, cy + 10, 50 + 30 * k, -Math.PI / 2 - 0.4, -Math.PI / 2 + 0.6);
+        ctx.stroke();
       }
       break;
     }

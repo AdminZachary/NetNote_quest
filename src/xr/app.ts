@@ -197,7 +197,15 @@ export interface AppOptions {
 }
 
 /** the headset guide was finished on this device */
-const XR_TOUR = 'netnote.xrtour.v1';
+const XR_TOUR = 'netnote.xrtour.v2';
+/** the one-time tips for gestures you meet later, shown or already known on this device */
+const XR_TIPS = 'netnote.xrtips.v1';
+/** the gestures that are not taught up front: each is shown once, the first time it would help */
+export type TipKey = 'flick' | 'throw' | 'lumen' | 'wall' | 'insights';
+/** how long a tip stays up if you do not try it, ms */
+const TIP_MS = 10000;
+/** never two tips close together, ms */
+const TIP_GAP_MS = 40000;
 /**
  * Where the companion may be in the headset, around you (az: degrees, negative = left; pitch: degrees
  * from eye level; r: metres): low on the left, under the wall's first column and outside the graph,
@@ -386,7 +394,14 @@ export class NetNoteApp {
   private fronted: { card: Panel; at: number } | null = null;
   /** what the carried card would snap to if let go now (for the sound when it first catches) */
   private snapHint: Panel | null = null;
-  private tour = { clap: false, read: false, move: false, connect: false, wall: false, insights: false, menu: false };
+  private tour = { clap: false, read: false, move: false, connect: false, menu: false };
+  /** tips shown (or gestures you already used) on this device */
+  private tipsSeen = new Set<TipKey>();
+  /** the tip on show now, if any */
+  tip: { key: TipKey; until: number } | null = null;
+  private tipAt = -Infinity;
+  /** notes read this session (for the Lumen tip) */
+  private readCount = 0;
   private tourFinishedAt = 0;
   private immersive = false;
   /** mixed reality: real surfaces found by scene understanding */
@@ -880,6 +895,7 @@ export class NetNoteApp {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) this.nextTourHint();
     }
+    this.updateTip();
     if (this.tourFinishedAt && performance.now() - this.tourFinishedAt > 5000 && this.toastTimer <= 0) {
       this.tourFinishedAt = 0;
       this.nextTourHint();
@@ -1148,6 +1164,10 @@ export class NetNoteApp {
     this.showCard(path);
     this.sound.play('select', this.graph.worldPos(path) ?? this.home.position, this.world.session);
     this.tourDone('read');
+    // reading around: the light that finds what is not linked yet
+    if (++this.readCount >= 4 && this.linkRows.some((r) => r.pair)) this.offerTip('lumen');
+    // several cards out at once: the wall is the place for them
+    if (this.cards.filter((c) => c.mesh.visible && !this.onWall.has(c)).length >= 3) this.offerTip('wall');
   }
 
   // ---------- pictures and PDFs ----------
@@ -1492,6 +1512,8 @@ export class NetNoteApp {
       case 'close':
         this.closeCard(card);
         this.layoutCards(false);
+        // closed with the button: a flick does that from anywhere
+        this.offerTip('flick');
         break;
       case 'path':
         if (this.pathPick === path) {
@@ -1911,6 +1933,7 @@ export class NetNoteApp {
         this.brain.linked(performance.now());
         this.sound.play('link', this.graph.worldPos(mode.to) ?? this.home.position, this.world.session);
         this.tourDone('connect');
+        this.offerTip('insights');
         this.select(written);
       }
     } catch (err) {
@@ -1960,7 +1983,7 @@ export class NetNoteApp {
     this.wallPiles.remove(card);
     this.showCard(path, card);
     this.wallChanged();
-    this.tourDone('wall');
+    this.tipKnown('wall');
     const name = this.walls[this.wallIdx]?.name;
     if (name && this.walls.length > 1) this.toast(t().wallPut(name));
   }
@@ -2070,6 +2093,8 @@ export class NetNoteApp {
 
   /** Put `card` on top of the deck `other` is in (a new deck if none), gliding there. */
   private stackOnto(card: Panel, other: Panel): void {
+    // the first stack: one fist takes the whole of it, and a throw clears it away
+    setTimeout(() => this.offerTip('throw'), 900);
     const base = this.poseOf(other);
     this.decks.put(card, other, base);
     this.cardTween.set(card, {
@@ -2285,7 +2310,7 @@ export class NetNoteApp {
     if (fresh) this.showCard(path, card);
     this.sound.play('pin', card.mesh.position, this.world.session);
     this.wallChanged();
-    this.tourDone('wall');
+    this.tipKnown('wall');
   }
 
   /** Spread a folded pile out into a row (any other spread pile folds back). */
@@ -3050,6 +3075,7 @@ export class NetNoteApp {
       const panels = deck ? [...deck.cards] : [p];
       const base = deck ? deck.base : { p: p.mesh.position.clone(), q: p.mesh.quaternion.clone() };
       for (const c of panels) this.cardTween.delete(c);
+      this.tipKnown('throw');
       this.grab = {
         hand: h,
         panels,
@@ -3380,6 +3406,7 @@ export class NetNoteApp {
   flickAway(from: Vector3, dir: Vector3): string | null {
     let target = this.flickTarget(from, dir);
     if (!target) return null;
+    this.tipKnown('flick');
     // a stack of cards: the flick takes the one on top first
     const deck = target.surface instanceof NoteCard || target.surface instanceof FileViewer ? this.decks.of(target.surface) : undefined;
     const top = deck?.cards[0];
@@ -3699,7 +3726,7 @@ export class NetNoteApp {
   }
 
   private openInsights(): void {
-    this.tourDone('insights');
+    this.tipKnown('insights');
     this.onSearch('close', undefined);
     this.renderInsights();
     const p = shelfPoint(this.home, -this.shelf.activeAz, -this.shelf.drop + 0.02, this.immersive ? 1.0 : this.shelf.radius);
@@ -3862,13 +3889,79 @@ export class NetNoteApp {
   // ---------- onboarding (first five minutes) ----------
 
   private startTour(): void {
-    // a guide you have finished once on this device does not come back
+    // a guide you have finished once on this device does not come back; nor does a tip
     try {
       if (localStorage.getItem(XR_TOUR) === '1') for (const k of Object.keys(this.tour) as (keyof NetNoteApp['tour'])[]) this.tour[k] = true;
+      const seen = JSON.parse(localStorage.getItem(XR_TIPS) ?? '[]') as TipKey[];
+      for (const k of seen) this.tipsSeen.add(k);
     } catch {
       /* storage blocked: show the guide */
     }
     this.nextTourHint();
+  }
+
+  /** The guide of the first few minutes is done (tips wait until then). */
+  get tourComplete(): boolean {
+    return Object.values(this.tour).every(Boolean);
+  }
+
+  private saveTips(): void {
+    try {
+      localStorage.setItem(XR_TIPS, JSON.stringify([...this.tipsSeen]));
+    } catch {
+      /* fine */
+    }
+  }
+
+  /**
+   * A gesture you meet later, shown once, at the moment it would help: only after the first guide,
+   * never one you already use, never two close together, and never over a note you are writing.
+   */
+  offerTip(key: TipKey): boolean {
+    if (!this.immersive || this.asleep || !this.tourComplete || this.tipsSeen.has(key) || this.tip || this.writing) return false;
+    const now = performance.now();
+    if (now - this.tipAt < TIP_GAP_MS || this.toastTimer > 0) return false;
+    this.tipsSeen.add(key);
+    this.saveTips();
+    this.tip = { key, until: now + TIP_MS };
+    this.tipAt = now;
+    this.nextTourHint();
+    return true;
+  }
+
+  /** You used the gesture: its tip is never needed (and goes away if it is up). */
+  private tipKnown(key: TipKey): void {
+    if (!this.tipsSeen.has(key)) {
+      this.tipsSeen.add(key);
+      this.saveTips();
+    }
+    if (this.tip?.key === key) {
+      this.tip = null;
+      this.nextTourHint();
+    }
+  }
+
+  private updateTip(): void {
+    if (this.tip && performance.now() > this.tip.until) {
+      this.tip = null;
+      this.nextTourHint();
+    }
+  }
+
+  private tipText(key: TipKey): [string, Gesture] {
+    const tr = t();
+    switch (key) {
+      case 'flick':
+        return [tr.tipFlick, 'flick'];
+      case 'throw':
+        return [tr.tipThrow, 'fist'];
+      case 'lumen':
+        return [tr.tipLumen, 'ring'];
+      case 'wall':
+        return [tr.xrTourWall, 'look'];
+      case 'insights':
+        return [tr.xrTourInsights, 'tap'];
+    }
   }
 
   private tourDone(step: keyof NetNoteApp['tour']): void {
@@ -3897,8 +3990,6 @@ export class NetNoteApp {
       ['read', tr.tipPinch, 'pinch'],
       ['move', tr.tipTwoHands, 'twohand'],
       ['connect', tr.tipConnect, 'drag'],
-      ['wall', tr.xrTourWall, 'look'],
-      ['insights', tr.xrTourInsights, 'tap'],
       ['menu', tr.tipMenu, 'menu'],
     ];
     const i = order.findIndex(([k]) => !this.tour[k]);
@@ -3906,7 +3997,10 @@ export class NetNoteApp {
     else if (this.asleep) this.hint.show(this.wakeHinted() ? '' : tr.wakeHint, '', 'clap');
     else if (i >= 0) this.hint.show(order[i]![1], `${i + 1}/${order.length}`, order[i]![2]);
     else if (this.tourFinishedAt && performance.now() - this.tourFinishedAt < 5000) this.hint.show(tr.xrTourDone);
-    else this.hint.show('');
+    else if (this.tip) {
+      const [text, gesture] = this.tipText(this.tip.key);
+      this.hint.show(text, tr.tipOnce, gesture);
+    } else this.hint.show('');
   }
 
   // ---------- motion ----------
@@ -4100,6 +4194,7 @@ export class NetNoteApp {
 
   /** The light comes on: a pinch made while forming the ring is not a grab of a star. */
   private lensUp(): void {
+    this.tipKnown('lumen');
     this.lensChimed = false;
     this.lensFocus = null;
     this.lensKeep = null;

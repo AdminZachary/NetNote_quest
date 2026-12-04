@@ -304,7 +304,7 @@ async function immersive(browser) {
   check('pinching a star opens its card (hands)', (await state(page)).cards[0] === 'Memory.md');
   await page.waitForTimeout(300);
   const guide = await page.evaluate(() => ({ step: window.netnote.app.hint.step, text: window.netnote.app.hint.text }));
-  check('the headset guide moves on to the next feature (two fists turn the web)', guide.step === '3/7' && /fist/i.test(guide.text), JSON.stringify(guide));
+  check('the headset guide moves on to the next feature (two fists turn the web)', guide.step === '3/5' && /fist/i.test(guide.text), JSON.stringify(guide));
   await page.waitForFunction(() => !window.netnote.app.turn, null, { timeout: 5000 }); // the graph has turned it to you
 
   // the card arrives out of its star: it grows from the star, its glass fills in, then it settles
@@ -422,6 +422,64 @@ async function immersive(browser) {
     app.graph.setHighlight([]);
     window.IWER_DEVICE.quaternion.set(0, 0, 0, 1);
   });
+  // gestures you meet later are not in the first guide: each shows once, when it would help
+  const tips = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const tour = { ...app.tour };
+    const blocked = app.offerTip('flick') === false || app.tourComplete; // not before the first guide is done
+    for (const k of Object.keys(app.tour)) app.tour[k] = true;
+    app.tipsSeen.clear();
+    app.tipAt = -Infinity;
+    app.toastTimer = 0;
+    // a card closed with its × button: the flick is offered
+    app.select('Sleep.md');
+    await wait(400);
+    const c = app.cards.find((x) => x.path === 'Sleep.md');
+    c.repaint();
+    const r = c.regionCenter('close');
+    c.clickAt(r.x, r.y);
+    await wait(100);
+    const flick = { key: app.tip?.key, step: app.hint.step, text: app.hint.text, gesture: app.hint.gesture };
+    const again = app.offerTip('lumen'); // never two close together
+    app.tip = null;
+    app.tipAt = -Infinity;
+    const lumen = app.offerTip('lumen');
+    const lumenShown = { text: app.hint.text, gesture: app.hint.gesture };
+    // making the ring: the tip has done its job and goes
+    const V = app.home.position.constructor;
+    app.lensOverride = {
+      centre: app
+        .headPose()
+        .pos.clone()
+        .add(new V(0.1, -0.3, -0.35)),
+      radius: 0.022,
+    };
+    await wait(700);
+    app.lensOverride = null;
+    const gone = app.tip === null;
+    app.tipAt = -Infinity;
+    const once = app.offerTip('flick') === false && app.offerTip('lumen') === false; // each only once
+    const stored = JSON.parse(window.localStorage.getItem('netnote.xrtips.v1') ?? '[]');
+    await wait(1500);
+    Object.assign(app.tour, tour);
+    return { blocked, flick, again, lumen, lumenShown, gone, once, stored };
+  });
+  check(
+    'later gestures get a one-time tip when they would help: closing a card with × offers the flick, the ring tip goes once you make the ring, each shows only once (and is remembered)',
+    tips.blocked &&
+      tips.flick.key === 'flick' &&
+      tips.flick.gesture === 'flick' &&
+      tips.flick.step.length > 0 &&
+      tips.again === false &&
+      tips.lumen === true &&
+      tips.lumenShown.gesture === 'ring' &&
+      tips.gone &&
+      tips.once &&
+      tips.stored.includes('flick') &&
+      tips.stored.includes('lumen'),
+    JSON.stringify(tips),
+  );
   await page.waitForTimeout(300);
   await page.evaluate(() => window.netnote.app.select('Memory.md'));
   await page.waitForFunction(() => !window.netnote.app.turn && !window.netnote.app.materializer.busy, null, { timeout: 5000 });
