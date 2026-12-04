@@ -48,12 +48,12 @@ export function tourSteps(): TourStep[] {
   const tr = t();
   return [
     { title: tr.tourWelcomeT, body: tr.tourWelcome },
+    { target: '[data-testid=ws-library]', title: tr.tourLibraryT, body: tr.tourLibrary },
     { target: '.nn-list', title: tr.tourListT, body: tr.tourList },
     { target: '[data-testid=ws-new]', title: tr.tourNewT, body: tr.tourNew },
     { target: '.nn-main', title: tr.tourWriteT, body: tr.tourWrite },
     { target: '.nn-side', title: tr.tourSideT, body: tr.tourSide },
     { target: '[data-testid=ws-graph]', title: tr.tourGraphT, body: tr.tourGraph },
-    { target: '[data-testid=ws-library]', title: tr.tourLibraryT, body: tr.tourLibrary },
     { target: '[data-testid=enter-vr]', title: tr.tourHeadsetT, body: tr.tourHeadset, items: tr.tourHeadsetItems },
     { target: '[data-testid=enter-vr]', title: tr.tourHandsT, body: tr.tourHands, items: tr.tourHandsItems },
     { target: '[data-testid=ws-tour]', title: tr.tourDoneT, body: tr.tourDone },

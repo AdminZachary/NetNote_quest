@@ -304,7 +304,7 @@ async function immersive(browser) {
   check('pinching a star opens its card (hands)', (await state(page)).cards[0] === 'Memory.md');
   await page.waitForTimeout(300);
   const guide = await page.evaluate(() => ({ step: window.netnote.app.hint.step, text: window.netnote.app.hint.text }));
-  check('the headset guide moves on to the next feature (two fists turn the web)', guide.step === '3/5' && /fist/i.test(guide.text), JSON.stringify(guide));
+  check('the headset guide moves on to the next feature (closing a card with a flick)', guide.step === '3/6' && /flick/i.test(guide.text), JSON.stringify(guide));
   await page.waitForFunction(() => !window.netnote.app.turn, null, { timeout: 5000 }); // the graph has turned it to you
 
   // the card arrives out of its star: it grows from the star, its glass fills in, then it settles

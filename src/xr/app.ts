@@ -125,7 +125,8 @@ import { Label, type LabelStyle } from './graph/labels';
 const KB_LOG_LABEL: LabelStyle = { px: 30, weight: 500, color: '#ffd166', pill: 'rgba(2,16,22,0.85)', maxWidth: 1400 };
 const PULL_LABEL: LabelStyle = { px: 44, weight: 600, color: '#5ff2ff', pill: 'rgba(2,16,22,0.72)', maxWidth: 600 };
 /** the reason under the lens: why the pair you look at probably belongs together */
-const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: '#FFE8B0', pill: 'rgba(5,8,18,0.62)', maxWidth: 980 };
+// the reason can name several shared links and words: it wraps (up to three lines) instead of being cut
+const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: '#FFE8B0', pill: 'rgba(5,8,18,0.62)', maxWidth: 900, lines: 3 };
 import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
@@ -196,12 +197,16 @@ export interface AppOptions {
   onEdit?: (path: string) => void;
 }
 
+/** set by the page each time the app (or the page) is opened; see wokeThisLaunch */
+export const LAUNCH = 'netnote.launch';
+const WOKE_LAUNCH = 'netnote.wokeLaunch';
+
 /** the headset guide was finished on this device */
-const XR_TOUR = 'netnote.xrtour.v2';
+const XR_TOUR = 'netnote.xrtour.v3';
 /** the one-time tips for gestures you meet later, shown or already known on this device */
 const XR_TIPS = 'netnote.xrtips.v1';
 /** the gestures that are not taught up front: each is shown once, the first time it would help */
-export type TipKey = 'flick' | 'throw' | 'lumen' | 'wall' | 'insights';
+export type TipKey = 'flick' | 'stack' | 'throw' | 'lumen' | 'wall' | 'insights';
 /** how long a tip stays up if you do not try it, ms */
 const TIP_MS = 10000;
 /** never two tips close together, ms */
@@ -394,7 +399,7 @@ export class NetNoteApp {
   private fronted: { card: Panel; at: number } | null = null;
   /** what the carried card would snap to if let go now (for the sound when it first catches) */
   private snapHint: Panel | null = null;
-  private tour = { clap: false, read: false, move: false, connect: false, menu: false };
+  private tour = { clap: false, read: false, close: false, move: false, connect: false, menu: false };
   /** tips shown (or gestures you already used) on this device */
   private tipsSeen = new Set<TipKey>();
   /** the tip on show now, if any */
@@ -731,8 +736,9 @@ export class NetNoteApp {
   private onEnterSession(): void {
     this.input.end();
     // the headset starts asleep, dark: two claps wake everything up and bring your notes out
-    // (?graph in the address starts awake with them out, e.g. for tests and demos)
-    const awake = /[?&]graph\b/.test(location.search);
+    // (?graph in the address starts awake with them out, e.g. for tests and demos). Only the first
+    // time in after the app (or the page) was opened: coming back in later, everything is already out.
+    const awake = /[?&]graph\b/.test(location.search) || this.wokeThisLaunch();
     // the menu bar starts folded away (left palm towards you + a quick pinch brings it out); ?graph
     // (tests, demos) starts with everything out
     this.setDockHidden(!awake);
@@ -1166,8 +1172,9 @@ export class NetNoteApp {
     this.tourDone('read');
     // reading around: the light that finds what is not linked yet
     if (++this.readCount >= 4 && this.linkRows.some((r) => r.pair)) this.offerTip('lumen');
-    // several cards out at once: the wall is the place for them
-    if (this.cards.filter((c) => c.mesh.visible && !this.onWall.has(c)).length >= 3) this.offerTip('wall');
+    // two cards out: they can go into one stack, and one fist then clears the lot
+    const out = this.cards.filter((c) => c.mesh.visible && !this.onWall.has(c)).length;
+    if (out >= 2 && !this.offerTip('stack') && out >= 3) this.offerTip('wall');
   }
 
   // ---------- pictures and PDFs ----------
@@ -1512,6 +1519,7 @@ export class NetNoteApp {
       case 'close':
         this.closeCard(card);
         this.layoutCards(false);
+        this.tourDone('close');
         // closed with the button: a flick does that from anywhere
         this.offerTip('flick');
         break;
@@ -1582,6 +1590,23 @@ export class NetNoteApp {
       }
       case 'accept':
         if (data) void this.beginConnection(path, data);
+        break;
+      case 'unlink':
+        if (!data) break;
+        if (card.confirmUnlink !== data) {
+          card.confirmUnlink = data;
+          card.invalidate();
+          break;
+        }
+        card.confirmUnlink = null;
+        void this.library
+          .unlink(path, data)
+          .then(() => {
+            this.toast(t().unlinked);
+            this.sound.play('select', this.graph.worldPos(data) ?? this.home.position, this.world.session);
+            this.select(path);
+          })
+          .catch((e: unknown) => this.toast(e instanceof Error ? e.message : String(e)));
         break;
     }
   }
@@ -2093,8 +2118,13 @@ export class NetNoteApp {
 
   /** Put `card` on top of the deck `other` is in (a new deck if none), gliding there. */
   private stackOnto(card: Panel, other: Panel): void {
-    // the first stack: one fist takes the whole of it, and a throw clears it away
-    setTimeout(() => this.offerTip('throw'), 900);
+    // the first stack: one fist takes the whole of it, and a throw clears it away (straight after
+    // the stacking tip, so the two read as one lesson)
+    this.tipKnown('stack');
+    setTimeout(() => {
+      this.tipAt = -Infinity;
+      this.offerTip('throw');
+    }, 900);
     const base = this.poseOf(other);
     this.decks.put(card, other, base);
     this.cardTween.set(card, {
@@ -2967,13 +2997,18 @@ export class NetNoteApp {
       this.sleepers.set(obj, { show: obj.visible, at: Infinity });
       obj.visible = false;
     }
-    this.hint.show(this.wakeHinted() ? '' : t().wakeHint, '', 'clap');
+    this.hint.show(t().wakeHint, '', 'clap');
   }
 
-  /** The "clap twice" guide is shown once on this device: after the first wake-up it is not needed. */
-  private wakeHinted(): boolean {
+  /**
+   * You already clapped everything awake since the app was opened. The 2D page (or the browser tab)
+   * marks each opening in 'netnote.launch'; the headset window of the store app is a page of its
+   * own, so the mark has to live in storage they share.
+   */
+  private wokeThisLaunch(): boolean {
     try {
-      return localStorage.getItem('netnote.woke') === '1';
+      const launch = localStorage.getItem(LAUNCH);
+      return !!launch && localStorage.getItem(WOKE_LAUNCH) === launch;
     } catch {
       return false;
     }
@@ -2984,9 +3019,10 @@ export class NetNoteApp {
     if (!this.asleep) return;
     this.asleep = false;
     try {
-      localStorage.setItem('netnote.woke', '1');
+      const launch = localStorage.getItem(LAUNCH);
+      if (launch) localStorage.setItem(WOKE_LAUNCH, launch);
     } catch {
-      /* fine: the guide shows again next time */
+      /* fine: two claps again next time */
     }
     const { pos: eye, quat } = this.headPose();
     const yaw = yawOf(quat);
@@ -3407,6 +3443,7 @@ export class NetNoteApp {
     let target = this.flickTarget(from, dir);
     if (!target) return null;
     this.tipKnown('flick');
+    this.tourDone('close');
     // a stack of cards: the flick takes the one on top first
     const deck = target.surface instanceof NoteCard || target.surface instanceof FileViewer ? this.decks.of(target.surface) : undefined;
     const top = deck?.cards[0];
@@ -3953,6 +3990,8 @@ export class NetNoteApp {
     switch (key) {
       case 'flick':
         return [tr.tipFlick, 'flick'];
+      case 'stack':
+        return [tr.tipStack, 'drag'];
       case 'throw':
         return [tr.tipThrow, 'fist'];
       case 'lumen':
@@ -3988,13 +4027,14 @@ export class NetNoteApp {
     const order: [keyof NetNoteApp['tour'], string, Gesture][] = [
       ['clap', tr.tipClap, 'clap'],
       ['read', tr.tipPinch, 'pinch'],
+      ['close', tr.tipClose, 'flick'],
       ['move', tr.tipTwoHands, 'twohand'],
       ['connect', tr.tipConnect, 'drag'],
       ['menu', tr.tipMenu, 'menu'],
     ];
     const i = order.findIndex(([k]) => !this.tour[k]);
     if (!this.immersive) this.hint.show('');
-    else if (this.asleep) this.hint.show(this.wakeHinted() ? '' : tr.wakeHint, '', 'clap');
+    else if (this.asleep) this.hint.show(tr.wakeHint, '', 'clap');
     else if (i >= 0) this.hint.show(order[i]![1], `${i + 1}/${order.length}`, order[i]![2]);
     else if (this.tourFinishedAt && performance.now() - this.tourFinishedAt < 5000) this.hint.show(tr.xrTourDone);
     else if (this.tip) {

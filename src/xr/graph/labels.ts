@@ -1,6 +1,6 @@
 /** Text labels as camera-facing sprites drawn on canvases (CJK-safe), cached per text + style. */
 import { CanvasTexture, LinearFilter, SRGBColorSpace, Sprite, SpriteMaterial } from '@iwsdk/core';
-import { fit, font, roundRect } from '../ui/draw';
+import { fit, font, roundRect, wrapClamped } from '../ui/draw';
 
 export interface LabelStyle {
   px: number;
@@ -9,6 +9,8 @@ export interface LabelStyle {
   /** background pill colour, or null */
   pill: string | null;
   maxWidth: number;
+  /** wrap onto up to this many lines (default 1: one line, cut with …) */
+  lines?: number;
 }
 
 export const NODE_LABEL: LabelStyle = { px: 44, weight: 500, color: '#e8f1ff', pill: 'rgba(5,8,18,0.55)', maxWidth: 560 };
@@ -25,6 +27,7 @@ export class Label {
   private texture: CanvasTexture;
   private aspect = 1;
   private key = '';
+  private rows = 1;
 
   constructor() {
     this.texture = this.makeTexture();
@@ -43,10 +46,12 @@ export class Label {
     this.key = key;
     const ctx = this.canvas.getContext('2d')!;
     ctx.font = font(style.px, style.weight);
-    const shown = fit(ctx, text, style.maxWidth);
+    const shown = (style.lines ?? 1) > 1 ? wrapClamped(ctx, text, style.maxWidth, style.lines!) : [fit(ctx, text, style.maxWidth)];
     const padX = style.pill ? style.px * 0.45 : 6;
-    const w = Math.ceil(ctx.measureText(shown).width + padX * 2);
-    const h = Math.ceil(style.px * 1.45);
+    const lineH = style.px * 1.3;
+    const w = Math.ceil(Math.max(...shown.map((l) => ctx.measureText(l).width)) + padX * 2);
+    const h = Math.ceil(style.px * 1.45 + lineH * (shown.length - 1));
+    this.rows = shown.length;
     if (w !== this.canvas.width || h !== this.canvas.height) {
       // a texture's GPU storage has a fixed size: a resized canvas needs a new texture
       this.canvas.width = w;
@@ -58,7 +63,7 @@ export class Label {
     ctx.font = font(style.px, style.weight);
     ctx.textBaseline = 'middle';
     if (style.pill) {
-      roundRect(ctx, 0, 0, w, h, h / 2);
+      roundRect(ctx, 0, 0, w, h, Math.min(h / 2, style.px * 0.72));
       ctx.fillStyle = style.pill;
       ctx.fill();
     } else {
@@ -66,7 +71,8 @@ export class Label {
       ctx.shadowBlur = style.px * 0.25;
     }
     ctx.fillStyle = color;
-    ctx.fillText(shown, padX, h / 2 + 1);
+    const top = style.px * 0.725;
+    shown.forEach((l, i) => ctx.fillText(l, padX, top + i * lineH + 1));
     this.aspect = w / h;
     this.texture.needsUpdate = true;
   }
@@ -79,9 +85,9 @@ export class Label {
     return t;
   }
 
-  /** World-space height in metres, compensating for the parent's scale. */
+  /** World-space height of one line in metres, compensating for the parent's scale. */
   setHeight(heightM: number, parentScale: number): void {
-    const h = heightM / parentScale;
+    const h = (heightM / parentScale) * (1 + ((this.rows - 1) * 1.3) / 1.45);
     this.sprite.scale.set(h * this.aspect, h, 1);
   }
 

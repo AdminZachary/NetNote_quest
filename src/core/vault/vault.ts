@@ -5,7 +5,7 @@
  * The model knows nothing about storage. Every mutation returns the paths it changed; the app layer
  * persists them (see storage/). That keeps this file pure and fully unit-testable.
  */
-import { contextAround, parseNote, type NoteMeta } from '../markdown/parse';
+import { contextAround, extractLinks, parseNote, type NoteMeta } from '../markdown/parse';
 import { parseCanvas, type CanvasLayout } from './canvas';
 import { basename, dirname, extname, join, normalize, sanitizeName } from './paths';
 
@@ -653,4 +653,56 @@ export class Vault {
     }
     return this.write(from.path, text + '\n', now);
   }
+
+  /**
+   * Take away every link between two notes, both ways. A line that only held the link (a
+   * "Connections" entry with its reason, or an item of a "Related:" line) goes; a link inside a
+   * sentence becomes its plain words, so the sentence still reads. Returns the notes written.
+   */
+  unlink(a: string, b: string, now = Date.now()): string[] {
+    const written: string[] = [];
+    for (const [from, to] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      const note = this.notes.get(from);
+      if (!note || note.kind === 'canvas') continue;
+      const text = unlinkText(note.raw, (target) => this.resolve(target, from) === to || this.findAttachment(target, from) === to);
+      if (text !== note.raw) written.push(this.write(from, text, now));
+    }
+    return written;
+  }
+}
+
+/** The text with every link whose target `drop` says yes to taken out (see Vault.unlink). */
+export function unlinkText(raw: string, drop: (target: string) => boolean): string {
+  const hits = extractLinks(raw)
+    .filter((l) => !l.embed && drop(l.target))
+    .sort((x, y) => y.index - x.index);
+  if (!hits.length) return raw;
+  let text = raw;
+  for (const l of hits) {
+    const whole = text.slice(l.index, l.index + l.length);
+    const words = l.alias ?? (l.kind === 'wiki' ? l.target.split('/').pop()! : whole.replace(/^\[([^\]]*)\][\s\S]*$/, '$1'));
+    const start = text.lastIndexOf('\n', l.index - 1) + 1;
+    const endNl = text.indexOf('\n', l.index + l.length);
+    const end = endNl < 0 ? text.length : endNl;
+    const line = text.slice(start, end);
+    const at = l.index - start;
+    const before = line.slice(0, at);
+    const after = line.slice(at + l.length);
+    let next: string | null;
+    if (/^\s*[-*+]\s*$/.test(before)) {
+      // a list item that is the link (and maybe its reason): the whole item goes
+      next = null;
+    } else if (/^\s*(Related|相关)\s*[:：]/i.test(line)) {
+      const head = line.match(/^\s*(?:Related|相关)\s*[:：]\s*/i)![0];
+      const items = (before.slice(head.length) + '\u0000' + after).split(/\s*·\s*/).filter((x) => x.trim() && x.trim() !== '\u0000');
+      next = items.length ? head + items.join(' · ') : null;
+    } else next = before + words + after;
+    text = next === null ? text.slice(0, start) + text.slice(endNl < 0 ? end : end + 1) : text.slice(0, start) + next + text.slice(end);
+  }
+  // a "Connections" heading left with nothing under it goes too
+  text = text.replace(/\n*^##\s+(Connections|相关|联系)\s*$(?=\s*(?:\n#{1,6}\s|$(?![\s\S])))/gm, '');
+  return text.replace(/\n{3,}/g, '\n\n').replace(/\s*$/, '\n');
 }

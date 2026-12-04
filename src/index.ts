@@ -10,7 +10,7 @@ import { Library } from './app/library';
 import { IdbStore } from './storage/store';
 import { Landing } from './web/landing';
 import { Workspace } from './web/workspace';
-import { NetNoteApp } from './xr/app';
+import { LAUNCH, NetNoteApp } from './xr/app';
 
 /** notes added to the sample after its first versions (older sample libraries get them once) */
 const SAMPLE_ADDED = new Set(['Spacing and sleep notes.md']);
@@ -102,6 +102,9 @@ async function main(): Promise<void> {
   const inApp = 'getDigitalGoodsService' in window && matchMedia('(display-mode: standalone)').matches;
   const headsetOnly = inApp && new URLSearchParams(location.search).has('xr');
   const viaHeadsetWindow = inApp && !headsetOnly;
+  // a new opening of the app (or of the page): the first time into the headset starts dark and two
+  // claps bring everything out; later times in, it is all already out
+  if (!headsetOnly) storage.set(LAUNCH, `${Date.now()}`);
   // what the 2D window should show when the headset window closes
   const HANDOFF = 'netnote.handoff';
   app = new NetNoteApp(world, library, {
@@ -182,7 +185,8 @@ async function main(): Promise<void> {
   await landing.refresh();
   workspace.render();
   // the first time on this device: a short tour of everything (the Tour button plays it again)
-  const TOUR = 'netnote.tour.v1';
+  // (the store app keeps its own mark: a tour seen in the browser does not count for it)
+  const TOUR = inApp ? 'netnote.tour.app.v1' : 'netnote.tour.v1';
   workspace.onTourClosed = () => storage.set(TOUR, '1');
   if (!headsetOnly && !storage.get(TOUR) && !new URLSearchParams(location.search).has('notour')) workspace.tour.start();
   // the headset window: straight in, the way you chose (VR the first time); the page stays

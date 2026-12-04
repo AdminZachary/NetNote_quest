@@ -121,6 +121,13 @@ export class Library extends Emitter<LibraryEvents> {
     return written;
   }
 
+  /** Take away every link between two notes, both ways. Returns the notes that were written. */
+  async unlink(a: string, b: string): Promise<string[]> {
+    const written = this.requireVault().unlink(a, b, this.clock());
+    if (written.length) await this.persist(written);
+    return written;
+  }
+
   async rename(path: string, newName: string): Promise<string[]> {
     const changed = this.requireVault().rename(path, newName, this.clock());
     if (changed.length) await this.persist(changed, [path]);

@@ -59,6 +59,8 @@ export class NoteCard extends Surface {
   pathPicking = false;
   /** the delete button was pinched once: the next pinch deletes */
   confirmDelete = false;
+  /** the linked note whose Unlink button was pressed once (a second press takes the link away) */
+  confirmUnlink: string | null = null;
   private lines: Line[] = [];
   private linesFor = '';
 
@@ -77,6 +79,7 @@ export class NoteCard extends Surface {
     this.model = model;
     if (changed) {
       this.confirmDelete = false;
+      this.confirmUnlink = null;
       this.scrollY = 0;
       this.tab = model.view.outgoing.length ? 'out' : model.view.backlinks.length ? 'in' : 'related';
     }
@@ -253,7 +256,8 @@ export class NoteCard extends Surface {
     }
     rows.slice(0, LIST_ROWS).forEach((row, i) => {
       const y = LIST_TOP + i * ROW_H;
-      const r = { x: PAD, y, w: W - PAD * 2 - (row.accept ? 170 : 0), h: ROW_H - 8 };
+      const side = row.accept ? 170 : row.unlink ? UNLINK_W + 14 : 0;
+      const r = { x: PAD, y, w: W - PAD * 2 - side, h: ROW_H - 8 };
       const hov = this.isHover('row', row.path ?? row.name);
       roundRect(ctx, r.x, r.y, r.w, r.h, 18);
       ctx.fillStyle = hov ? 'rgba(94,231,255,0.14)' : 'rgba(255,255,255,0.03)';
@@ -275,6 +279,12 @@ export class NoteCard extends Surface {
         drawButton(ctx, b, t().linkIt, 'gold', this.isHover('accept', row.path), 28);
         this.hit({ id: 'accept', data: row.path, ...b });
       }
+      if (row.unlink && row.path) {
+        const b = { x: W - PAD - UNLINK_W, y, w: UNLINK_W, h: ROW_H - 8 };
+        const sure = this.confirmUnlink === row.path;
+        drawButton(ctx, b, sure ? t().unlinkConfirm : t().unlink, sure ? 'danger' : 'ghost', this.isHover('unlink', row.path), 26);
+        this.hit({ id: 'unlink', data: row.path, ...b });
+      }
     });
     if (rows.length > LIST_ROWS) {
       ctx.font = font(24, 400);
@@ -284,14 +294,23 @@ export class NoteCard extends Surface {
     ctx.textBaseline = 'alphabetic';
   }
 
-  private rows(): { path: string | null; name: string; detail?: string; color: string; accept?: boolean }[] {
+  private rows(): { path: string | null; name: string; detail?: string; color: string; accept?: boolean; unlink?: boolean }[] {
     const m = this.model!;
     if (this.tab === 'out')
-      return m.view.outgoing.map((o) => ({ path: o.path, name: o.name, color: o.exists ? COLORS.accent : COLORS.ghost, detail: o.exists ? undefined : '—' }));
-    if (this.tab === 'in') return m.view.backlinks.map((b) => ({ path: b.path, name: b.name, detail: b.contexts[0], color: COLORS.violet }));
+      return m.view.outgoing.map((o) => ({
+        path: o.path,
+        name: o.name,
+        color: o.exists ? COLORS.accent : COLORS.ghost,
+        detail: o.exists ? undefined : '—',
+        unlink: o.exists,
+      }));
+    if (this.tab === 'in') return m.view.backlinks.map((b) => ({ path: b.path, name: b.name, detail: b.contexts[0], color: COLORS.violet, unlink: true }));
     return m.related.map((r) => ({ path: r.path, name: r.name, detail: r.reason, color: COLORS.gold, accept: true }));
   }
 }
+
+/** width of a row's Unlink button */
+const UNLINK_W = 190;
 
 function hexA(hex: string, a: number): string {
   const h = hex.replace('#', '');
