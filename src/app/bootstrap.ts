@@ -46,3 +46,31 @@ export async function chooseLibrary(library: Library, sample: ImportedFile[], la
   if (all.length) return [...all].sort((a, b) => b.updatedAt - a.updatedAt)[0]!.id;
   return library.add({ name: SAMPLE_NAME, origin: 'sample', files: sample });
 }
+
+/** notes added to the sample after its first versions (older sample libraries get them once) */
+export const SAMPLE_ADDED = new Set(['Spacing and sleep notes.md']);
+
+/**
+ * A sample library seeded by an earlier version gets what the sample has gained since (new notes,
+ * pictures, PDFs); nothing it already has is touched, and each file is offered once (one you deleted
+ * does not come back). Call with the sample library open.
+ */
+export async function topUpSample(
+  library: Library,
+  sample: ImportedFile[],
+  attachmentPaths: string[],
+  attachments: () => Promise<ImportedFile[]>,
+): Promise<number> {
+  if (library.meta?.origin !== 'sample') return 0;
+  const all = [...sample.map((f) => f.path), ...attachmentPaths];
+  // libraries from before this list was kept had every note but the later notes and the attachments
+  const offered = new Set((await library.getState<string[]>('sampleOffered')) ?? sample.map((f) => f.path).filter((p) => !SAMPLE_ADDED.has(p)));
+  const missing = await library.missing(all.filter((p) => !offered.has(p)));
+  let added = 0;
+  if (missing.length) {
+    const files = [...sample, ...(await attachments())].filter((f) => missing.includes(f.path));
+    added = await library.addFiles(files);
+  }
+  await library.setState('sampleOffered', all);
+  return added;
+}

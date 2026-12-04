@@ -112,3 +112,16 @@ describe('Vault writing', () => {
     expect(v.notes.get('c.md')!.created).toBe(900);
   });
 });
+
+describe('renaming a note retitles it', () => {
+  it('changes a first heading that was the old name, and nothing else', async () => {
+    const { retitle } = await import('../../src/core/vault/vault');
+    expect(retitle('---\na: 1\n---\n# Old\n\nOld text', 'Old', 'New')).toBe('---\na: 1\n---\n# New\n\nOld text');
+    expect(retitle('# Something else\n', 'Old', 'New')).toBe('# Something else\n');
+    expect(retitle('Intro\n# Old\n', 'Old', 'New')).toBe('Intro\n# Old\n');
+    const v = Vault.from('t', files({ 'Old.md': '# Old\n\nText.', 'Other.md': 'See [[Old]].' }));
+    v.rename('Old.md', 'New', 2);
+    expect(v.notes.get('New.md')?.raw).toBe('# New\n\nText.');
+    expect(v.notes.get('Other.md')?.raw).toBe('See [[New]].');
+  });
+});

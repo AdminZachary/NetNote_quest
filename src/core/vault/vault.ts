@@ -596,10 +596,12 @@ export class Vault {
         const replacement = `${l.embed ? '!' : ''}[[${newTarget}${sub}${alias}]]`;
         if (original.startsWith('[[') || original.startsWith('![[')) text = text.slice(0, start) + replacement + text.slice(start + l.length);
       }
-      referrers.push({ path: other.path === from ? to : other.path, content: text });
+      referrers.push({ path: other.path === from ? to : other.path, content: other.path === from ? retitle(text, note.name, clean) : text });
     }
     this.notes.delete(from);
-    this.ingest({ path: to, content: note.raw, mtime: now, ctime: note.ctime, size: note.size });
+    // a first heading that was the old name becomes the new one (else the note still reads as the old)
+    const raw = retitle(note.raw, note.name, clean);
+    this.ingest({ path: to, content: raw, mtime: now, ctime: note.ctime, size: raw === note.raw ? note.size : new TextEncoder().encode(raw).length });
     for (const r of referrers) {
       const prev = this.notes.get(r.path);
       this.ingest({ path: r.path, content: r.content, mtime: now, ctime: prev?.ctime ?? now });
@@ -705,4 +707,12 @@ export function unlinkText(raw: string, drop: (target: string) => boolean): stri
   // a "Connections" heading left with nothing under it goes too
   text = text.replace(/\n*^##\s+(Connections|相关|联系)\s*$(?=\s*(?:\n#{1,6}\s|$(?![\s\S])))/gm, '');
   return text.replace(/\n{3,}/g, '\n\n').replace(/\s*$/, '\n');
+}
+
+/** The note's text with its first heading changed from `from` to `to`, when that heading is `from`. */
+export function retitle(raw: string, from: string, to: string): string {
+  return raw.replace(
+    /^(\ufeff?---\r?\n[\s\S]*?\r?\n---[ \t]*\r?\n)?(\s*)#[ \t]+(.+?)[ \t]*(\r?\n|$)/,
+    (m, fm: string | undefined, gap: string, h: string, end: string) => (h === from ? `${fm ?? ''}${gap}# ${to}${end}` : m),
+  );
 }

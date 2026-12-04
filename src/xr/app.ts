@@ -60,7 +60,7 @@ import {
 import { COLORS, ERGO } from './theme';
 import { Composer } from './ui/composer';
 import { Dock, type DockAction } from './ui/dock';
-import { Hint, type Gesture } from './ui/hint';
+import { Hint } from './ui/hint';
 import { NoteCard, type CardMedia } from './ui/note-card';
 import { SearchPanel } from './ui/search-panel';
 import { Surface, type XRPointerEvent } from './ui/surface';
@@ -131,6 +131,10 @@ import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
 import { countAt, nextTourStop, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
+import { KEYS, local } from '../storage/local';
+import { Onboarding, type TipKey, type TourStep } from './guide/onboarding';
+import { readPrefs, writePrefs } from '../app/prefs';
+import { PetSpots } from './companion/spots';
 
 type Pos = { x: number; y: number; z: number };
 /** A panel that can stand in the air and stack into a deck: a note card, or a picture or PDF. */
@@ -196,31 +200,6 @@ export interface AppOptions {
   /** called when the user asks to change what a note says (that is done in the 2D page) */
   onEdit?: (path: string) => void;
 }
-
-/** set by the page each time the app (or the page) is opened; see wokeThisLaunch */
-export const LAUNCH = 'netnote.launch';
-const WOKE_LAUNCH = 'netnote.wokeLaunch';
-
-/** the headset guide was finished on this device */
-const XR_TOUR = 'netnote.xrtour.v3';
-/** the one-time tips for gestures you meet later, shown or already known on this device */
-const XR_TIPS = 'netnote.xrtips.v1';
-/** the gestures that are not taught up front: each is shown once, the first time it would help */
-export type TipKey = 'flick' | 'stack' | 'throw' | 'lumen' | 'wall' | 'insights';
-/** how long a tip stays up if you do not try it, ms */
-const TIP_MS = 10000;
-/** never two tips close together, ms */
-const TIP_GAP_MS = 40000;
-/**
- * Where the companion may be in the headset, around you (az: degrees, negative = left; pitch: degrees
- * from eye level; r: metres): low on the left, under the wall's first column and outside the graph,
- * in the edge of your view, never in the middle of it, never in front of the reading shelf.
- */
-const PET_SPOTS = [
-  { az: -30, pitch: -30, r: 0.85 },
-  { az: -46, pitch: -25, r: 0.9 },
-  { az: -24, pitch: -38, r: 0.8 },
-];
 
 const RAY_VERT = `
   varying float vT;
@@ -399,15 +378,20 @@ export class NetNoteApp {
   private fronted: { card: Panel; at: number } | null = null;
   /** what the carried card would snap to if let go now (for the sound when it first catches) */
   private snapHint: Panel | null = null;
-  private tour = { clap: false, read: false, close: false, move: false, connect: false, menu: false };
-  /** tips shown (or gestures you already used) on this device */
-  private tipsSeen = new Set<TipKey>();
-  /** the tip on show now, if any */
-  tip: { key: TipKey; until: number } | null = null;
-  private tipAt = -Infinity;
+  /** the guide of the first few minutes, and the one-time tips after it */
+  /** where the companion sits in the headset, and when it runs off */
+  private readonly petSpots = new PetSpots();
+  readonly guide = new Onboarding(
+    {
+      immersive: () => this.immersive,
+      asleep: () => this.asleep,
+      writing: () => this.writing,
+      toasting: () => this.toastTimer > 0,
+    },
+    (text, step, gesture) => this.hint.show(text, step, gesture),
+  );
   /** notes read this session (for the Lumen tip) */
   private readCount = 0;
-  private tourFinishedAt = 0;
   private immersive = false;
   /** mixed reality: real surfaces found by scene understanding */
   private room: { mixed: boolean; table: TableSpot | null; wall: WallFit | null; searchUntil: number; nextLook: number } = {
@@ -516,21 +500,10 @@ export class NetNoteApp {
       }
       let n = 0;
       // every line is also kept in this browser (the last 600), so it can be copied out afterwards
-      const KEY = 'netnote.kblog';
-      let saved: string[] = [];
-      try {
-        saved = JSON.parse(localStorage.getItem(KEY) ?? '[]') as string[];
-      } catch {
-        saved = [];
-      }
+      const saved = local.getJSON<string[]>(KEYS.kbLog, []);
       saved.push(`--- ${new Date().toISOString()} ${navigator.userAgent}`);
-      const save = (): void => {
-        try {
-          localStorage.setItem(KEY, JSON.stringify(saved.slice(-600)));
-        } catch {
-          /* storage full or blocked: the panel still shows it */
-        }
-      };
+      // storage full or blocked: the panel still shows it
+      const save = (): void => local.setJSON(KEYS.kbLog, saved.slice(-600));
       // and sent (what was typed hidden) to a relay, so it can be read without a cable
       const upload = new KbUpload();
       upload.start(saved.slice(-150));
@@ -604,7 +577,7 @@ export class NetNoteApp {
             }),
         questions: () => this.questionRows.map((r) => r.title),
         writing: () => this.writing || this.search.mesh.visible,
-        busy: () => !!this.touring || !!this.timeMachine,
+        busy: () => !!this.touring || !!this.timeMachine || (this.immersive && (this.asleep || !this.tourComplete)),
       },
       performance.now(),
     );
@@ -745,7 +718,7 @@ export class NetNoteApp {
     this.setGraphShown(awake, false);
     if (this.graphShown) {
       this.graph.playIntro();
-      this.tour.clap = true;
+      this.guide.tour.clap = true;
     }
     requestAnimationFrame(() => {
       this.readFov();
@@ -901,11 +874,7 @@ export class NetNoteApp {
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) this.nextTourHint();
     }
-    this.updateTip();
-    if (this.tourFinishedAt && performance.now() - this.tourFinishedAt > 5000 && this.toastTimer <= 0) {
-      this.tourFinishedAt = 0;
-      this.nextTourHint();
-    }
+    this.guide.update();
     // the guide floats above the graph, a little closer than the stars, facing you
     const fwd = FORWARD.clone().applyQuaternion(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), this.home.yaw));
     this.hint.mesh.position.copy(this.home.position).addScaledVector(fwd, 1.45);
@@ -1172,9 +1141,10 @@ export class NetNoteApp {
     this.tourDone('read');
     // reading around: the light that finds what is not linked yet
     if (++this.readCount >= 4 && this.linkRows.some((r) => r.pair)) this.offerTip('lumen');
-    // two cards out: they can go into one stack, and one fist then clears the lot
+    // a second star read (it swapped the card) or two cards out: how to keep cards out and stack them,
+    // and one fist then clears the lot
     const out = this.cards.filter((c) => c.mesh.visible && !this.onWall.has(c)).length;
-    if (out >= 2 && !this.offerTip('stack') && out >= 3) this.offerTip('wall');
+    if ((out >= 2 || this.readCount >= 2) && !this.offerTip('stack') && out >= 3) this.offerTip('wall');
   }
 
   // ---------- pictures and PDFs ----------
@@ -2122,7 +2092,7 @@ export class NetNoteApp {
     // the stacking tip, so the two read as one lesson)
     this.tipKnown('stack');
     setTimeout(() => {
-      this.tipAt = -Infinity;
+      this.guide.allowNextTip();
       this.offerTip('throw');
     }, 900);
     const base = this.poseOf(other);
@@ -3006,24 +2976,16 @@ export class NetNoteApp {
    * own, so the mark has to live in storage they share.
    */
   private wokeThisLaunch(): boolean {
-    try {
-      const launch = localStorage.getItem(LAUNCH);
-      return !!launch && localStorage.getItem(WOKE_LAUNCH) === launch;
-    } catch {
-      return false;
-    }
+    const launch = local.get(KEYS.launch);
+    return !!launch && local.get(KEYS.wokeLaunch) === launch;
   }
 
   /** Two claps (or a trigger while asleep): the ring of light runs out and everything lights up. */
   wake(): void {
     if (!this.asleep) return;
     this.asleep = false;
-    try {
-      const launch = localStorage.getItem(LAUNCH);
-      if (launch) localStorage.setItem(WOKE_LAUNCH, launch);
-    } catch {
-      /* fine: two claps again next time */
-    }
+    const launch = local.get(KEYS.launch);
+    if (launch) local.set(KEYS.wokeLaunch, launch);
     const { pos: eye, quat } = this.headPose();
     const yaw = yawOf(quat);
     const reduced = reduceMotion();
@@ -3923,124 +3885,33 @@ export class NetNoteApp {
     }
   }
 
-  // ---------- onboarding (first five minutes) ----------
+  // ---------- onboarding (first five minutes): see guide/onboarding.ts ----------
 
   private startTour(): void {
-    // a guide you have finished once on this device does not come back; nor does a tip
-    try {
-      if (localStorage.getItem(XR_TOUR) === '1') for (const k of Object.keys(this.tour) as (keyof NetNoteApp['tour'])[]) this.tour[k] = true;
-      const seen = JSON.parse(localStorage.getItem(XR_TIPS) ?? '[]') as TipKey[];
-      for (const k of seen) this.tipsSeen.add(k);
-    } catch {
-      /* storage blocked: show the guide */
-    }
-    this.nextTourHint();
+    this.guide.start();
   }
 
   /** The guide of the first few minutes is done (tips wait until then). */
   get tourComplete(): boolean {
-    return Object.values(this.tour).every(Boolean);
+    return this.guide.complete;
   }
 
-  private saveTips(): void {
-    try {
-      localStorage.setItem(XR_TIPS, JSON.stringify([...this.tipsSeen]));
-    } catch {
-      /* fine */
-    }
-  }
-
-  /**
-   * A gesture you meet later, shown once, at the moment it would help: only after the first guide,
-   * never one you already use, never two close together, and never over a note you are writing.
-   */
+  /** Offer a one-time tip for a gesture, at the moment it would help (see Onboarding.offer). */
   offerTip(key: TipKey): boolean {
-    if (!this.immersive || this.asleep || !this.tourComplete || this.tipsSeen.has(key) || this.tip || this.writing) return false;
-    const now = performance.now();
-    if (now - this.tipAt < TIP_GAP_MS || this.toastTimer > 0) return false;
-    this.tipsSeen.add(key);
-    this.saveTips();
-    this.tip = { key, until: now + TIP_MS };
-    this.tipAt = now;
-    this.nextTourHint();
-    return true;
+    return this.guide.offer(key);
   }
 
-  /** You used the gesture: its tip is never needed (and goes away if it is up). */
+  /** You used the gesture: its tip is never needed. */
   private tipKnown(key: TipKey): void {
-    if (!this.tipsSeen.has(key)) {
-      this.tipsSeen.add(key);
-      this.saveTips();
-    }
-    if (this.tip?.key === key) {
-      this.tip = null;
-      this.nextTourHint();
-    }
+    this.guide.known(key);
   }
 
-  private updateTip(): void {
-    if (this.tip && performance.now() > this.tip.until) {
-      this.tip = null;
-      this.nextTourHint();
-    }
+  private tourDone(step: TourStep): void {
+    this.guide.done(step);
   }
 
-  private tipText(key: TipKey): [string, Gesture] {
-    const tr = t();
-    switch (key) {
-      case 'flick':
-        return [tr.tipFlick, 'flick'];
-      case 'stack':
-        return [tr.tipStack, 'drag'];
-      case 'throw':
-        return [tr.tipThrow, 'fist'];
-      case 'lumen':
-        return [tr.tipLumen, 'ring'];
-      case 'wall':
-        return [tr.xrTourWall, 'look'];
-      case 'insights':
-        return [tr.xrTourInsights, 'tap'];
-    }
-  }
-
-  private tourDone(step: keyof NetNoteApp['tour']): void {
-    if (this.tour[step]) return;
-    this.tour[step] = true;
-    if (Object.values(this.tour).every(Boolean)) {
-      this.tourFinishedAt = performance.now();
-      try {
-        localStorage.setItem(XR_TOUR, '1');
-      } catch {
-        /* fine */
-      }
-    }
-    if (this.toastTimer <= 0) this.nextTourHint();
-  }
-
-  /**
-   * The guide in the headset: every feature once, in the order you need them. Each step moves on
-   * when you actually do the thing (never by timer); a step you happen to do early just disappears.
-   */
   private nextTourHint(): void {
-    const tr = t();
-    // each step shows the movement itself (hand or controller), not only words
-    const order: [keyof NetNoteApp['tour'], string, Gesture][] = [
-      ['clap', tr.tipClap, 'clap'],
-      ['read', tr.tipPinch, 'pinch'],
-      ['close', tr.tipClose, 'flick'],
-      ['move', tr.tipTwoHands, 'twohand'],
-      ['connect', tr.tipConnect, 'drag'],
-      ['menu', tr.tipMenu, 'menu'],
-    ];
-    const i = order.findIndex(([k]) => !this.tour[k]);
-    if (!this.immersive) this.hint.show('');
-    else if (this.asleep) this.hint.show(tr.wakeHint, '', 'clap');
-    else if (i >= 0) this.hint.show(order[i]![1], `${i + 1}/${order.length}`, order[i]![2]);
-    else if (this.tourFinishedAt && performance.now() - this.tourFinishedAt < 5000) this.hint.show(tr.xrTourDone);
-    else if (this.tip) {
-      const [text, gesture] = this.tipText(this.tip.key);
-      this.hint.show(text, tr.tipOnce, gesture);
-    } else this.hint.show('');
+    this.guide.refresh();
   }
 
   // ---------- motion ----------
@@ -4514,7 +4385,9 @@ export class NetNoteApp {
     // menu's left end.
     const size = 0.075;
     const at = new Vector3();
-    if (this.immersive) this.petSpotAt(eye, quat, !!this.brain.speech, at);
+    // in the headset it sits at the left edge of your view, so its bubble reaches right, into view
+    this.companion.reach = this.immersive ? 1 : -1;
+    if (this.immersive) this.petSpots.at(eye, quat, this.dockYaw, !!this.brain.speech, at);
     else {
       this.dock.mesh.updateMatrixWorld();
       this.dock.mesh.localToWorld(at.set(-this.dock.widthM / 2 - size * 0.8, size * 0.2, 0.03));
@@ -4522,41 +4395,6 @@ export class NetNoteApp {
     const look = this.brain.focus[0] ? this.graph.worldPos(this.brain.focus[0]) : null;
     this.companion.setBadge(this.brain.waiting);
     this.companion.update(dt, at, eye, size * (this.immersive ? 1 : 1.25), this.brain.mood, this.brain.enabled ? this.brain.speech : null, reduced, look);
-  }
-
-  /** where the companion is heading (index into PET_SPOTS, or -1: beside your gaze) and when it moves on */
-  private pet = { spot: 0, next: 0 };
-
-  /** The companion's spot in the headset (see updateCompanion); `talking` keeps it where you can read it. */
-  petSpotAt(eye: Vector3, quat: Quaternion, talking: boolean, out: Vector3): Vector3 {
-    const now = performance.now();
-    const gaze = FORWARD.clone().applyQuaternion(quat);
-    const place = (s: { az: number; pitch: number; r: number }, o: Vector3): Vector3 => {
-      const a = this.dockYaw - (s.az * Math.PI) / 180;
-      const p = (s.pitch * Math.PI) / 180;
-      return o.set(-Math.sin(a) * Math.cos(p) * s.r, Math.sin(p) * s.r, -Math.cos(a) * Math.cos(p) * s.r).add(eye);
-    };
-    const off = (o: Vector3): number => o.clone().sub(eye).normalize().angleTo(gaze);
-    const cur = this.pet.spot >= 0 ? place(PET_SPOTS[this.pet.spot]!, new Vector3()) : null;
-    const tooClose = !cur || (!talking && off(cur) < (20 * Math.PI) / 180);
-    if (tooClose || (!talking && now > this.pet.next)) {
-      // run: to the spot furthest from where you look (when your gaze came near), or to another one
-      const scored = PET_SPOTS.map((s, i) => ({ i, off: off(place(s, new Vector3())) }));
-      const pick = tooClose
-        ? scored.sort((x, y) => y.off - x.off)[0]!
-        : scored.filter((x) => x.i !== this.pet.spot && x.off > 0.45)[Math.floor(Math.random() * 2)];
-      if (pick) this.pet.spot = pick.off > (25 * Math.PI) / 180 ? pick.i : -1;
-      this.pet.next = now + 9000 + Math.random() * 8000;
-    }
-    if (this.pet.spot >= 0) return place(PET_SPOTS[this.pet.spot]!, out);
-    // looking right down at its spots: it waits off to the side of your gaze instead
-    const side = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), (42 * Math.PI) / 180);
-    return out
-      .copy(gaze)
-      .applyQuaternion(side)
-      .multiplyScalar(0.85)
-      .add(eye)
-      .setY(eye.y + gaze.y * 0.85 - 0.12);
   }
 
   private onCompanion(id: SpeechButton): void {
@@ -4665,30 +4503,4 @@ function dirOf(e: XRPointerEvent): Vector3 {
 
 function isScreenPointer(e: XRPointerEvent): boolean {
   return /mouse|touch|pen|screen/i.test(e.pointerType);
-}
-
-interface Prefs {
-  sound: boolean;
-  pet: boolean;
-  /** null: follow the system's reduce-motion setting */
-  motion: boolean | null;
-}
-
-const PREFS_KEY = 'netnote.prefs';
-
-function readPrefs(): Prefs {
-  try {
-    const p = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as Partial<Prefs> | null;
-    return { sound: p?.sound ?? true, pet: p?.pet ?? true, motion: typeof p?.motion === 'boolean' ? p.motion : null };
-  } catch {
-    return { sound: true, pet: true, motion: null };
-  }
-}
-
-function writePrefs(p: Prefs): void {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
-  } catch {
-    /* private mode: preferences last for this visit */
-  }
 }

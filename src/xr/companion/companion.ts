@@ -179,6 +179,8 @@ export class Companion {
   /** the pokable body (a ray target) */
   readonly body = new Group();
   readonly bubble = new Bubble();
+  /** which way the bubble reaches from it: +1 to your right (it sits at the left edge of your view), -1 left */
+  reach: 1 | -1 = -1;
   private readonly badge: Sprite;
   private badgeN = -1;
   private anims: Anim[] = [];
@@ -430,14 +432,14 @@ export class Companion {
       this.pulse.scale.setScalar(0.6 + pulseK * 1.4);
     }
 
-    // bubble: just above it, reaching left (away from the card's text), facing you
+    // bubble: just above it, reaching towards the middle of your view (`reach`), facing you
     this.bubble.set(this.fade > 0.5 ? speech : null);
     if (this.bubble.mesh.visible) {
       const toEye = eye.clone().sub(this.group.position).setY(0).normalize();
       const right = new Vector3().crossVectors(new Vector3(0, 1, 0), toEye).normalize();
       const p = this.group.position
         .clone()
-        .addScaledVector(right, -(this.bubble.widthM / 2 - size * 0.6))
+        .addScaledVector(right, this.reach * (this.bubble.widthM / 2 - size * 0.6))
         .addScaledVector(toEye, 0.01)
         .setY(this.group.position.y + size * 1.05 + this.bubble.heightM / 2);
       this.bubble.mesh.position.copy(p);

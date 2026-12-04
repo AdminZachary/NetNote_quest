@@ -45,7 +45,7 @@ export interface WorldView {
   /** questions between topics */
   questions(): string[];
   writing(): boolean;
-  /** tour or time machine running: no small talk */
+  /** asleep, the first guide, a tour or the time machine running: no small talk */
   busy(): boolean;
 }
 
@@ -78,6 +78,8 @@ export class CompanionBrain {
   private lastAmbient: number;
   private lastActive: number;
   private greeted = false;
+  /** the greeting waits (asleep, or the first guide running): the hour it was due, else -1 */
+  private greetHour = -1;
   private lastNote: string | null = null;
   private nextIndex = 0;
 
@@ -161,6 +163,10 @@ export class CompanionBrain {
       this.setMood('sleep', now);
     }
     const free = !this.world.writing() && !this.world.busy() && !this.speech;
+    if (free && this.greetHour >= 0) {
+      this.insightsReady(now, this.greetHour);
+      return;
+    }
     if (this.chatty && free && idle < 30_000 && now - this.lastAmbient > 180_000 && this.quietFor(45_000, now)) {
       this.lastAmbient = now;
       const qs = this.world.questions();
@@ -170,10 +176,15 @@ export class CompanionBrain {
     }
   }
 
-  /** Insights are ready (first time: greet). */
+  /** Insights are ready (first time: greet, once the room is awake and the first guide is done). */
   insightsReady(now: number, hour: number): void {
     if (this.greeted) return;
+    if (this.world.busy()) {
+      this.greetHour = hour;
+      return;
+    }
     this.greeted = true;
+    this.greetHour = -1;
     const n = Math.min(8, this.world.suggestions().length);
     this.acts.push('wave');
     this.setMood('happy', now, 2200);

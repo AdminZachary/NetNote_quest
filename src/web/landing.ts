@@ -76,6 +76,19 @@ export class Landing {
     this.dirInput = this.fileInput('', true);
     this.dirInput.setAttribute('webkitdirectory', '');
     root.append(this.panel, this.toastEl, this.zipInput, this.dirInput);
+    // a drawer: Esc or a click anywhere else puts it away (the Library button itself toggles it)
+    doc.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !this.hidden && !doc.querySelector('.nn-tour:not([hidden])')) this.deps.close();
+    });
+    doc.addEventListener(
+      'pointerdown',
+      (e) => {
+        const at = e.target as Element | null;
+        if (this.hidden || !at || this.panel.contains(at) || at.closest?.('[data-testid=ws-library]')) return;
+        this.deps.close();
+      },
+      true,
+    );
     deps.library.on('opened', () => void this.refresh());
     deps.library.on('changed', () => void this.refresh());
   }

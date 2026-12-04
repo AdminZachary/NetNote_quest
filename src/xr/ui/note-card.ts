@@ -282,7 +282,16 @@ export class NoteCard extends Surface {
       if (row.unlink && row.path) {
         const b = { x: W - PAD - UNLINK_W, y, w: UNLINK_W, h: ROW_H - 8 };
         const sure = this.confirmUnlink === row.path;
-        drawButton(ctx, b, sure ? t().unlinkConfirm : t().unlink, sure ? 'danger' : 'ghost', this.isHover('unlink', row.path), 26);
+        const hover = this.isHover('unlink', row.path);
+        // quiet until you point at it or the row: a column of buttons would shout over the links
+        if (sure || hover || hov) drawButton(ctx, b, sure ? t().unlinkConfirm : t().unlink, sure ? 'danger' : 'ghost', hover, 26);
+        else {
+          ctx.font = font(24, 500);
+          ctx.fillStyle = COLORS.textFaint;
+          ctx.textAlign = 'center';
+          ctx.fillText(t().unlink, b.x + b.w / 2, y + b.h / 2 + 1);
+          ctx.textAlign = 'left';
+        }
         this.hit({ id: 'unlink', data: row.path, ...b });
       }
     });

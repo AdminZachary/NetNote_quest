@@ -34,6 +34,10 @@ export function fit(ctx: Ctx, text: string, maxWidth: number): string {
 const CJK = '\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef';
 /** One CJK character, or a latin word with the spaces after it, or a run of spaces. */
 export const TOKEN = new RegExp(`[${CJK}]|[^\\s${CJK}]+\\s*|\\s+`, 'g');
+/** punctuation that must not start a line */
+const CLOSING = /^[，。、；：！？）」』”’》】〉…,.;:!?)\]]+\s*$/;
+/** punctuation that must not end a line */
+const OPENING_END = /[（「『“‘《【〈]+$/;
 
 export type Measure = Pick<Ctx, 'measureText'>;
 
@@ -52,9 +56,21 @@ export function wrap(ctx: Measure, text: string, maxWidth: number, maxLines = In
         line += tok;
         continue;
       }
+      // CJK line rules: closing punctuation hangs at the end of the line rather than starting the
+      // next, and opening punctuation goes down with the word it opens
+      if (CLOSING.test(tok) && line.trim()) {
+        line += tok;
+        continue;
+      }
+      let carry = '';
+      const open = OPENING_END.exec(line);
+      if (open && line.length > open[0].length) {
+        carry = open[0];
+        line = line.slice(0, -open[0].length);
+      }
       if (line.trim() && push(line)) return lines;
       line = '';
-      let piece = tok.trimStart();
+      let piece = carry + tok.trimStart();
       // a single word longer than a line: hard-break it
       while (width(piece.trimEnd()) > maxWidth && piece.length > 1) {
         let n = piece.length - 1;

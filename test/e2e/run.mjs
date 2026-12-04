@@ -125,6 +125,19 @@ async function desktop(browser) {
   await page.waitForTimeout(400);
   check('"Library" opens the drawer (import, export, switch)', await page.isVisible('[data-testid=import-zip]'));
   await page.click('[data-testid=close-library]');
+  // like any drawer: Esc, or a click anywhere else, puts it away
+  const drawer = () => page.evaluate(() => window.netnote.landing.hidden);
+  await page.click('[data-testid=ws-library]');
+  await page.waitForTimeout(200);
+  const opened = !(await drawer());
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(150);
+  const escClosed = await drawer();
+  await page.click('[data-testid=ws-library]');
+  await page.waitForTimeout(200);
+  await page.click('.nn-list', { position: { x: 30, y: 30 } });
+  await page.waitForTimeout(150);
+  check('the library drawer closes with Esc or a click outside it', opened && escClosed && (await drawer()));
 
   // write in a real text field: put the cursor in the middle and type there
   await page.click('[data-path="Walking.md"]');
@@ -140,7 +153,14 @@ async function desktop(browser) {
   await page.keyboard.type('Typed from the desk. ');
   await page.waitForTimeout(1500);
   const saved = await page.evaluate(() => window.netnote.library.vault.notes.get('Walking.md').raw);
-  check('typing anywhere in the note saves by itself', saved.slice(at, at + 21) === 'Typed from the desk. ', saved.slice(at - 5, at + 25));
+  const fmLen = saved.length - (await page.inputValue('[data-testid=ws-text]')).length; // the folded front matter
+  check(
+    'typing anywhere in the note saves by itself (front matter kept)',
+    saved.slice(fmLen + at, fmLen + at + 21) === 'Typed from the desk. ' && /^---\n[\s\S]*?\n---\n/.test(saved),
+    saved.slice(fmLen + at - 5, fmLen + at + 25),
+  );
+  const props = await page.textContent('[data-testid=ws-props]').catch(() => '');
+  check('front matter folds into one quiet line above the text', /^Properties: created /.test(props ?? ''), props);
 
   // [[ offers notes to link, Enter takes the highlighted one
   await page.keyboard.press('Control+End');
@@ -218,6 +238,37 @@ async function desktop(browser) {
   await page.waitForTimeout(700);
   const renamed2d = await page.evaluate(() => window.netnote.library.vault.notes.has('Walking slowly.md'));
   check('2D rename takes a name a keyboard set without events', renamed2d);
+  const retitled = await page.evaluate(() => window.netnote.library.vault.notes.get('Walking slowly.md').raw);
+  check("renaming changes the note's first heading too", /^---[\s\S]*?---\n# Walking slowly\n/.test(retitled), retitled.slice(0, 60));
+  // Return in the title: on into the text, to write
+  await page.click('[data-testid=ws-title]');
+  await page.keyboard.press('End');
+  await page.keyboard.type(' today');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(900);
+  const after = await page.evaluate(() => ({
+    focus: document.activeElement?.getAttribute('data-testid'),
+    has: window.netnote.library.vault.notes.has('Walking slowly today.md'),
+  }));
+  check('Return in the title renames and puts the cursor in the text', after.has && after.focus === 'ws-text', JSON.stringify(after));
+  // searching for something that is not there: say so, and offer to write it
+  await page.fill('[data-testid=ws-search]', 'zebra crossing');
+  await page.waitForTimeout(400);
+  const none = await page.isVisible('[data-testid=ws-new-named]');
+  await page.click('[data-testid=ws-new-named]');
+  await page.waitForTimeout(600);
+  const made = await page.evaluate(() => ({
+    title: document.querySelector('[data-testid=ws-title]').value,
+    q: document.querySelector('[data-testid=ws-search]').value,
+  }));
+  check('a search with no results offers to start that note', none && made.title === 'zebra crossing' && made.q === '', JSON.stringify(made));
+  await page.evaluate(async () => {
+    const lib = window.netnote.library;
+    const p = [...lib.vault.notes.values()].find((n) => n.name === 'zebra crossing')?.path;
+    if (p) await lib.deleteNote(p);
+    await lib.rename('Walking slowly today.md', 'Walking slowly');
+  });
+  await page.waitForTimeout(300);
   if (renamed2d) {
     await page.evaluate(() => window.netnote.library.rename('Walking slowly.md', 'Walking'));
     await page.waitForTimeout(300);
@@ -430,11 +481,12 @@ async function immersive(browser) {
   const tips = await page.evaluate(async () => {
     const { app } = window.netnote;
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const tour = { ...app.tour };
-    const blocked = app.offerTip('flick') === false || app.tourComplete; // not before the first guide is done
-    for (const k of Object.keys(app.tour)) app.tour[k] = true;
-    app.tipsSeen.clear();
-    app.tipAt = -Infinity;
+    const tour = { ...app.guide.tour };
+    const blocked = app.offerTip('flick') === false || app.guide.tourComplete; // not before the first guide is done
+    for (const k of Object.keys(app.guide.tour)) app.guide.tour[k] = true;
+    app.guide.tipsSeen.clear();
+    app.guide.tipsSeen.add('stack'); // (reading another star offers the stack tip first; not tested here)
+    app.guide.tipAt = -Infinity;
     app.toastTimer = 0;
     // a card closed with its × button: the flick is offered
     app.select('Sleep.md');
@@ -444,10 +496,10 @@ async function immersive(browser) {
     const r = c.regionCenter('close');
     c.clickAt(r.x, r.y);
     await wait(100);
-    const flick = { key: app.tip?.key, step: app.hint.step, text: app.hint.text, gesture: app.hint.gesture };
+    const flick = { key: app.guide.tip?.key, step: app.hint.step, text: app.hint.text, gesture: app.hint.gesture };
     const again = app.offerTip('lumen'); // never two close together
-    app.tip = null;
-    app.tipAt = -Infinity;
+    app.guide.tip = null;
+    app.guide.tipAt = -Infinity;
     const lumen = app.offerTip('lumen');
     const lumenShown = { text: app.hint.text, gesture: app.hint.gesture };
     // making the ring: the tip has done its job and goes
@@ -461,12 +513,12 @@ async function immersive(browser) {
     };
     await wait(700);
     app.lensOverride = null;
-    const gone = app.tip === null;
-    app.tipAt = -Infinity;
+    const gone = app.guide.tip === null;
+    app.guide.tipAt = -Infinity;
     const once = app.offerTip('flick') === false && app.offerTip('lumen') === false; // each only once
     const stored = JSON.parse(window.localStorage.getItem('netnote.xrtips.v1') ?? '[]');
     await wait(1500);
-    Object.assign(app.tour, tour);
+    Object.assign(app.guide.tour, tour);
     return { blocked, flick, again, lumen, lumenShown, gone, once, stored };
   });
   check(
@@ -683,7 +735,7 @@ async function immersive(browser) {
     const text = document.querySelector('[data-testid="ws-text"]');
     const out = {
       shown: !workspace.hidden,
-      raw: !!text && text.value === window.netnote.library.vault.notes.get('Sleep.md').raw,
+      raw: !!text && window.netnote.library.vault.notes.get('Sleep.md').raw.endsWith(text.value) && text.value.length > 0,
       focused: document.activeElement === text,
       atEnd: !!text && text.selectionStart === text.value.length,
       noEditor: !('editor' in a),
@@ -2209,7 +2261,7 @@ async function handsDirect(browser) {
     // look straight at it: it runs off out of your gaze
     const Q = a.world.camera.quaternion.constructor;
     const look = new Q().setFromUnitVectors(fwd.clone().set(0, 0, -1), d.clone().normalize());
-    const to = a.petSpotAt(eye, look, false, pos.clone());
+    const to = a.petSpots.at(eye, look, a.dockYaw, false, pos.clone());
     const fled = (to.clone().sub(eye).normalize().angleTo(d.clone().normalize()) * 180) / Math.PI;
     return { immersive: a.immersive, body: [left, (Math.atan2(-d.y, flat) * 180) / Math.PI, d.length()], fled };
   });
@@ -2256,7 +2308,7 @@ async function handsDirect(browser) {
     !noMap.minimap && !noMap.inScene && !noMap.dock,
     JSON.stringify(noMap),
   );
-  check("the guide's move step is done once you turn or zoom with two fists", await page.evaluate(() => window.netnote.app.tour.move === true));
+  check("the guide's move step is done once you turn or zoom with two fists", await page.evaluate(() => window.netnote.app.guide.tour.move === true));
   await palm(false);
   await page.waitForTimeout(300);
 

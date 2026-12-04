@@ -14,6 +14,12 @@ describe('wrap', () => {
   it('keeps paragraphs and hard-breaks long words', () => {
     expect(wrap(ctx, 'ab\n\nabcdefghijkl', 50)).toEqual(['ab', '', 'abcde', 'fghij', 'kl']);
   });
+  it('keeps CJK punctuation with its words', () => {
+    // a closing mark hangs on the line before instead of starting a line
+    expect(wrap(ctx, '知识图谱，帮助', 40)).toEqual(['知识图谱，', '帮助']);
+    // an opening mark goes down with the word it opens
+    expect(wrap(ctx, '都谈到「记忆」', 40)).toEqual(['都谈到', '「记忆」']);
+  });
   it('respects maxLines', () => {
     expect(wrap(ctx, 'a b c d e f', 10, 2)).toEqual(['a', 'b']);
   });

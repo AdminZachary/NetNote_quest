@@ -17,6 +17,7 @@ import type { NoteView } from '../core/vault/vault';
 import { GRAPH2D_CSS, Graph2D } from './graph2d';
 import { Tour } from './tour';
 import { completeLink, linkQueryAt, markdownToHtml } from './markdown-html';
+import { firstLine, propsSummary, splitFrontMatter } from './note-text';
 
 export interface WorkspaceDeps {
   library: Library;
@@ -79,6 +80,9 @@ const CSS = `
 .nn-wl.nn-ghost{color:#ffd166;border-bottom-style:dashed}
 .nn-tag{color:#b18cff}
 .nn-hint{font-size:13.5px;color:#7f93b3}
+.nn-none{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:10px 12px;color:#9fb3d1;font-size:14px}
+.nn-props{align-self:flex-start;margin:0 0 6px;padding:3px 10px;border:1px solid rgba(160,190,230,.18);border-radius:999px;background:none;color:#7f93b3;font:inherit;font-size:12.5px;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nn-props:hover{color:#cfe0f7;border-color:rgba(160,220,255,.45)}
 .nn-pick{flex:1;display:flex;flex-direction:column;min-height:0}
 .nn-foot{min-height:52px;display:flex;align-items:center}
 .nn-pop{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -151,6 +155,12 @@ export class Workspace {
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private confirmDelete = false;
   private graphing = false;
+  /** the note's front matter, kept out of the text box (and put back on save) unless shown */
+  private fm = '';
+  private showProps = false;
+  /** Return was pressed in the title: once it is renamed, the cursor goes on into the text */
+  private toText = false;
+  private textFocusUntil = 0;
   readonly tour: Tour;
   /** the tour finished or was skipped (to remember it was seen) */
   onTourClosed: (() => void) | null = null;
@@ -253,6 +263,7 @@ export class Workspace {
     if (this.graphing && path) this.setGraph(false);
     if (path === this.current) return;
     await this.saveNow();
+    if (path !== this.current) this.showProps = false;
     this.current = path;
     this.confirmDelete = false;
     this.root.dataset.pane = path ? 'note' : 'list';
@@ -356,6 +367,12 @@ export class Workspace {
           .sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name))
           .map((n) => ({ path: n.path, name: n.name, sub: firstLine(n.content, n.name) || n.folder }));
     list.append(this.div('nn-count', tr.wsCount(rows.length)));
+    if (q && !rows.length) {
+      // nothing found: say so, and offer to write that note
+      const none = this.div('nn-none', tr.wsNoMatch);
+      none.append(this.button(tr.wsNewNamed(q), () => void this.newNote(q), 'nn-small', 'ws-new-named'));
+      list.append(none);
+    }
     for (const r of rows) {
       const b = this.el('button', 'nn-item' + (r.path === this.current ? ' nn-cur' : '')) as HTMLButtonElement;
       b.type = 'button';
@@ -391,6 +408,7 @@ export class Workspace {
     title.setAttribute('data-testid', 'ws-title');
     title.addEventListener('keydown', (e) => {
       if (e.key === 'Enter') {
+        this.toText = true; // Return: carry on writing in the note
         // a headset or input-method keyboard hands its text over right after Return: let it land
         if (e.isComposing || e.keyCode === 229) setTimeout(() => title.blur(), 80);
         else {
@@ -446,7 +464,15 @@ export class Workspace {
     } else {
       const wrap = this.div('nn-pick');
       const text = this.el('textarea', 'nn-text') as HTMLTextAreaElement;
-      text.value = note.raw;
+      // the front matter (created:, tags:) folds into one quiet line above the text; a click shows it
+      const split = splitFrontMatter(note.raw);
+      this.fm = this.showProps ? '' : split.fm;
+      if (this.fm) {
+        const props = this.button(tr.wsProps(propsSummary(split.fm)), () => this.unfoldProps(), 'nn-props', 'ws-props');
+        props.title = split.fm.trim();
+        doc.append(props);
+      }
+      text.value = this.fm ? split.body : note.raw;
       text.spellcheck = true;
       text.setAttribute('data-testid', 'ws-text');
       text.setAttribute('aria-label', note.name);
@@ -468,8 +494,27 @@ export class Workspace {
       foot.append(this.div('nn-hint', tr.wsHint));
       doc.append(foot);
       this.els.foot = foot;
+      this.focusText();
     }
     this.showStatus();
+  }
+
+  /** Show the front matter in the text box to edit it (until another note opens). */
+  private unfoldProps(): void {
+    const text = this.els.text;
+    if (!text) return;
+    const at = text.selectionStart + this.fm.length;
+    text.value = this.fm + text.value;
+    this.fm = '';
+    this.showProps = true;
+    this.root.querySelector('.nn-props')?.remove();
+    text.focus();
+    text.setSelectionRange(at, at);
+  }
+
+  /** What the note's file holds, from the text box (with the folded front matter put back). */
+  private fileText(text: HTMLTextAreaElement): string {
+    return this.fm + text.value;
   }
 
   private setMode(m: 'edit' | 'read'): void {
@@ -502,7 +547,7 @@ export class Workspace {
     this.saving = true;
     this.showStatus();
     try {
-      await this.deps.library.saveNote(path, text.value);
+      await this.deps.library.saveNote(path, this.fileText(text));
     } catch (e) {
       this.dirty = true;
       this.deps.toast(e instanceof Error ? e.message : String(e));
@@ -527,21 +572,36 @@ export class Workspace {
     }
     if (this.els.title !== this.root.ownerDocument.activeElement) this.els.title.value = note.name;
     // someone else changed the note we are on, and we have nothing unsaved: show their version
-    if (text && !this.dirty && !this.saving && text.value !== note.raw) {
-      const at = text.selectionStart;
-      text.value = note.raw;
-      text.setSelectionRange(Math.min(at, note.raw.length), Math.min(at, note.raw.length));
+    if (text && !this.dirty && !this.saving && this.fileText(text) !== note.raw) {
+      const split = splitFrontMatter(note.raw);
+      if (this.fm && split.fm !== this.fm) {
+        this.renderMain();
+        return;
+      }
+      const shown = this.fm ? split.body : note.raw;
+      const at = Math.min(text.selectionStart, shown.length);
+      text.value = shown;
+      text.setSelectionRange(at, at);
     }
     if (this.mode === 'read') this.renderMain();
   }
 
-  private async newNote(): Promise<void> {
+  private async newNote(named?: string): Promise<void> {
     await this.saveNow();
     const tr = t();
     const vault = this.deps.library.vault;
     if (!vault) return;
-    let name = tr.newNoteTitle;
-    for (let i = 2; [...vault.notes.values()].some((n) => n.name === name); i++) name = `${tr.newNoteTitle} ${i}`;
+    if (named) {
+      this.query = '';
+      this.els.search.value = '';
+    }
+    const base =
+      named
+        ?.trim()
+        .replace(/[\\/:*?"<>|#^[\]]+/g, ' ')
+        .trim() || tr.newNoteTitle;
+    let name = base;
+    for (let i = 2; [...vault.notes.values()].some((n) => n.name === name); i++) name = `${base} ${i}`;
     const path = await this.deps.library.createNote(name, 'Inbox', `# ${name}\n\n`);
     this.mode = 'edit';
     await this.open(path);
@@ -558,6 +618,7 @@ export class Workspace {
     const note = path ? this.deps.library.vault?.notes.get(path) : undefined;
     if (!path || !note || !name || name === note.name) {
       if (this.els.title && note) this.els.title.value = note.name;
+      this.carryOnWriting();
       return;
     }
     await this.saveNow();
@@ -573,6 +634,24 @@ export class Workspace {
       this.deps.toast(e instanceof Error ? e.message : String(e));
       if (this.els.title) this.els.title.value = note.name;
     }
+    this.carryOnWriting();
+  }
+
+  /** After Return in the title: the cursor at the end of the text, to write on. */
+  private carryOnWriting(): void {
+    if (!this.toText) return;
+    this.toText = false;
+    // the rename redraws the note (and may again as the library reports it): keep the cursor going
+    // into the new text box for a moment
+    this.textFocusUntil = Date.now() + 1500;
+    this.focusText();
+  }
+
+  private focusText(): void {
+    const text = this.els.text;
+    if (!text || Date.now() > this.textFocusUntil) return;
+    text.focus();
+    text.setSelectionRange(text.value.length, text.value.length);
   }
 
   private askDelete(): void {
@@ -841,13 +920,4 @@ export function onValue(el: HTMLInputElement | HTMLTextAreaElement, changed: () 
     if (timer !== null) clearInterval(timer);
     timer = null;
   });
-}
-
-function firstLine(content: string, name: string): string {
-  for (const l of content.replace(/^\ufeff?---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').split('\n')) {
-    if (/^#\s/.test(l)) continue;
-    const s = l.replace(/^#+\s*|^[-*+]\s+|^>\s*/g, '').trim();
-    if (s && s !== name) return s.length > 90 ? s.slice(0, 90) + '…' : s;
-  }
-  return '';
 }
