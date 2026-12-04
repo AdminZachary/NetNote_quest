@@ -15,6 +15,8 @@ import { NetNoteApp } from './xr/app';
 /** notes added to the sample after its first versions (older sample libraries get them once) */
 const SAMPLE_ADDED = new Set(['Spacing and sleep notes.md']);
 const LAST = 'netnote.last';
+/** the store app's headset window (an Android activity of the app that opens this site at ?xr=1) */
+const XR_WINDOW = 'netnote://xr';
 
 const storage = {
   get: (k: string): string | null => {
@@ -94,18 +96,30 @@ async function main(): Promise<void> {
   // the sample's pictures and PDFs: fetched only when they are needed (seeding, or added to the sample later)
   const sampleUrls = import.meta.glob<string>('/sample-vault/**/*.{png,jpg,jpeg,gif,webp,svg,pdf}', { query: '?url', import: 'default', eager: true });
 
-  // the installed headset app (Meta Quest store build): it opens straight into the headset, and
-  // leaving the session closes it, so there is no 2D page to come back to (the browser has that)
-  const headsetOnly = 'getDigitalGoodsService' in window && matchMedia('(display-mode: standalone)').matches;
+  // The Meta Quest store app has two windows over the same notes: the 2D page, and a headset window
+  // (opened at ?xr=1) that goes straight into VR or mixed reality and closes when you leave it.
+  // The 2D window cannot start a headset session itself, so its buttons open the headset window.
+  const inApp = 'getDigitalGoodsService' in window && matchMedia('(display-mode: standalone)').matches;
+  const headsetOnly = inApp && new URLSearchParams(location.search).has('xr');
+  const viaHeadsetWindow = inApp && !headsetOnly;
+  // what the 2D window should show when the headset window closes
+  const HANDOFF = 'netnote.handoff';
   app = new NetNoteApp(world, library, {
-    headsetOnly,
     onExit: () => {
+      if (headsetOnly) {
+        storage.set(HANDOFF, JSON.stringify({ open: app?.graph.selected ?? null, at: Date.now() }));
+        return;
+      }
       workspace.hidden = false;
       // carry on with the note you were looking at inside
       if (app?.graph.selected) void workspace.open(app.graph.selected);
     },
     // changing what a note says: in the 2D page, opened ready to write
     onEdit: (path) => {
+      if (headsetOnly) {
+        storage.set(HANDOFF, JSON.stringify({ edit: path, at: Date.now() }));
+        return;
+      }
       landing.hidden = true;
       workspace.hidden = false;
       void workspace.edit(path);
@@ -130,9 +144,14 @@ async function main(): Promise<void> {
       await library.setState('sampleOffered', all);
     }
   };
-  const support = await xrSupport();
+  const support = viaHeadsetWindow ? { vr: true, ar: true } : await xrSupport();
   const XR_MODE = 'netnote.xrmode';
   const enter = (mode: 'vr' | 'ar'): void => {
+    if (viaHeadsetWindow) {
+      storage.set(XR_MODE, mode);
+      location.href = XR_WINDOW;
+      return;
+    }
     landing.hidden = true;
     workspace.hidden = true;
     storage.set(XR_MODE, mode);
@@ -166,8 +185,8 @@ async function main(): Promise<void> {
   const TOUR = 'netnote.tour.v1';
   workspace.onTourClosed = () => storage.set(TOUR, '1');
   if (!headsetOnly && !storage.get(TOUR) && !new URLSearchParams(location.search).has('notour')) workspace.tour.start();
-  // the headset app: straight in (tapping its icon is the user action this needs), in the way you
-  // last used (VR the first time); the page stays underneath with both buttons if the system says no
+  // the headset window: straight in, the way you chose (VR the first time); the page stays
+  // underneath with both buttons if the system says no
   if (headsetOnly) {
     const last = storage.get(XR_MODE) === 'ar' && support.ar ? 'ar' : 'vr';
     if (last === 'ar' || support.vr) {
@@ -177,6 +196,33 @@ async function main(): Promise<void> {
         if (!world.session) workspace.hidden = false;
       }, 4000);
     }
+  }
+
+  // back in the 2D window after the headset window closed: show what you made in there, and the note
+  // you were on (or the one you asked to change)
+  if (viaHeadsetWindow) {
+    const pickUp = async (): Promise<void> => {
+      const raw = storage.get(HANDOFF);
+      if (document.hidden && !raw) return;
+      if (library.meta) await library.open(library.meta.id);
+      await landing.refresh();
+      workspace.render();
+      if (!raw) return;
+      try {
+        localStorage.removeItem(HANDOFF);
+      } catch {
+        /* fine */
+      }
+      const h = JSON.parse(raw) as { open?: string | null; edit?: string };
+      if (h.edit) await workspace.edit(h.edit);
+      else if (h.open) await workspace.open(h.open);
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) void pickUp().catch(() => undefined);
+    });
+    window.addEventListener('storage', (e) => {
+      if (e.key === HANDOFF && e.newValue) void pickUp().catch(() => undefined);
+    });
   }
 
   // the system language changed while the page is open: follow it, without a reload

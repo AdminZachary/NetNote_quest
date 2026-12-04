@@ -194,8 +194,6 @@ export interface AppOptions {
   onExit?: () => void;
   /** called when the user asks to change what a note says (that is done in the 2D page) */
   onEdit?: (path: string) => void;
-  /** running as the installed headset app: there is no 2D page to go to */
-  headsetOnly?: boolean;
 }
 
 /** the headset guide was finished on this device */
@@ -1833,11 +1831,6 @@ export class NetNoteApp {
    * to write. New notes, notes on links and links themselves are still written in here.
    */
   editIn2D(path: string): void {
-    if (this.opts.headsetOnly) {
-      // leaving the session closes the app: say where the full page is instead
-      this.toast(t().editInBrowser);
-      return;
-    }
     this.input.end();
     this.closeComposer();
     this.sound.play('select', this.home.position, null);
