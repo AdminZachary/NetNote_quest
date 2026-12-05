@@ -70,7 +70,11 @@ export class Composer extends Surface {
     ctx.textBaseline = 'middle';
     ctx.font = font(40, 700);
     ctx.fillStyle = COLORS.text;
-    ctx.fillText(fit(ctx, m.title, W - PAD * 2), PAD, 66);
+    ctx.fillText(fit(ctx, m.title, W - PAD * 2 - 90), PAD, 66);
+    // ×: put it away and keep nothing (for a new link: the link is not made)
+    const close = { x: W - PAD - 72, y: 30, w: 72, h: 72 };
+    drawButton(ctx, close, '×', 'ghost', this.isHover('close'), 44);
+    this.hit({ id: 'close', ...close });
     ctx.font = font(28, 500);
     ctx.fillStyle = m.accent;
     ctx.fillText(fit(ctx, m.context, W - PAD * 2), PAD, 114);

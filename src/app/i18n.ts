@@ -131,6 +131,7 @@ const en = {
   unlink: 'Unlink',
   unlinkConfirm: 'Unlink?',
   unlinked: 'Link removed',
+  linkDropped: 'Not connected',
   deleted: 'Deleted',
   renamed: (n: number) => (n > 1 ? `Renamed, ${n - 1} links updated` : 'Renamed'),
   // exploring
@@ -462,6 +463,7 @@ const zh: Dict = {
   unlink: '取消连接',
   unlinkConfirm: '确定取消？',
   unlinked: '已取消连接',
+  linkDropped: '没有连接',
   deleted: '已删除',
   renamed: (n) => (n > 1 ? `已改名，更新了 ${n - 1} 处链接` : '已改名'),
   menuMore: '更多',

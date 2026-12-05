@@ -181,6 +181,29 @@ async function desktop(browser) {
   check('in the reading view a link opens its note', (await page.inputValue('[data-testid=ws-title]')) === chips[0]);
   const side = await page.$$eval('[data-testid=ws-in] .nn-go b', (b) => b.map((x) => x.textContent));
   check('its connections show who links to it', side.includes('Walking'), side.slice(0, 5).join(', '));
+  // a link can be taken away from the connections: one press asks, a second takes it (both ways)
+  const here = await page.inputValue('[data-testid=ws-title]');
+  const row = page.locator('[data-testid=ws-in] .nn-link', { hasText: 'Walking' }).first();
+  await row.hover();
+  await row.locator('[data-testid=ws-unlink]').click();
+  const asked = await row.locator('[data-testid=ws-unlink]').textContent();
+  await row.locator('[data-testid=ws-unlink]').click();
+  await page.waitForTimeout(400);
+  const unlinked = await page.evaluate((here) => {
+    const v = window.netnote.library.vault;
+    const w = v.notes.get('Walking.md').raw;
+    return {
+      linked: w.includes(`[[${here}]]`) || w.includes(`[[${here}|`),
+      side: [...document.querySelectorAll('[data-testid=ws-in] .nn-go b')].map((x) => x.textContent),
+    };
+  }, here);
+  check(
+    'Unlink in the connections asks once, then removes the link from the note',
+    asked === 'Unlink?' && !unlinked.linked && !unlinked.side.includes('Walking'),
+    JSON.stringify({ asked, ...unlinked }),
+  );
+  await page.evaluate((here) => window.netnote.library.link('Walking.md', `${here}.md`), here);
+  await page.waitForTimeout(300);
 
   // a new note, renamed through its title, then deleted with an in-page confirmation
   await page.click('[data-testid=ws-new]');
@@ -564,6 +587,16 @@ async function immersive(browser) {
   await pinch(page, 0);
   await page.waitForTimeout(700);
   check('dragging a star onto another asks why they connect', (await state(page)).composer);
+  // changed your mind: × puts the writing card away and no link is made
+  const dropped = await page.evaluate((pair) => {
+    const { app, library } = window.netnote;
+    app.onComposer('close');
+    const name = pair[1].replace(/\.md$/, '');
+    const out = { open: app.composer.mesh.visible, linked: library.vault.notes.get(pair[0]).raw.includes(`[[${name}]]`) };
+    app.openComposer({ kind: 'reason', from: pair[0], to: pair[1] });
+    return out;
+  }, pair);
+  check('× on "why are these connected?" closes it without making the link', !dropped.open && !dropped.linked, JSON.stringify(dropped));
 
   await page.evaluate(() => window.netnote.app.onComposer('type'));
   await page.waitForTimeout(200);

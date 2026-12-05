@@ -1842,6 +1842,10 @@ export class NetNoteApp {
     else if (id === 'cancel') {
       if (this.writeMode?.kind === 'reason') void this.saveComposer(true);
       else this.cancelComposer();
+    } else if (id === 'close') {
+      const unlinked = this.writeMode?.kind === 'reason';
+      this.cancelComposer();
+      if (unlinked) this.toast(t().linkDropped);
     }
   }
 

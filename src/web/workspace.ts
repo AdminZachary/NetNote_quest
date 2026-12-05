@@ -98,6 +98,10 @@ const CSS = `
 .nn-link .nn-go{flex:1;min-width:0;text-align:left;appearance:none;border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:0}
 .nn-link .nn-go b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nn-link .nn-go small{display:block;color:#8ea3c4;font-size:13px;line-height:1.4;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.nn-link .nn-unlink{opacity:0;transition:opacity .15s}
+.nn-link:hover .nn-unlink,.nn-link:focus-within .nn-unlink,.nn-unlink.nn-armed{opacity:1}
+.nn-unlink.nn-armed{border-color:rgba(255,120,140,.6);background:rgba(255,90,120,.14)}
+@media (hover:none){.nn-link .nn-unlink{opacity:.75}}
 .nn-empty{color:#8ea3c4;padding:6px 10px;font-size:14.5px}
 .nn-confirm{display:flex;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,120,140,.45);background:rgba(255,90,120,.08);flex-wrap:wrap}
 .nn-tabs{display:none}
@@ -143,6 +147,8 @@ interface LinkRow {
   name: string;
   sub?: string;
   action?: { label: string; run: () => void };
+  /** this row is a link that can be taken away (both ways), after a second press to confirm */
+  unlink?: () => void;
 }
 
 export class Workspace {
@@ -809,13 +815,14 @@ export class Workspace {
           name: o.name,
           sub: o.exists ? undefined : tr.wsUnwritten,
           action: o.exists ? undefined : { label: tr.wsCreate, run: () => void this.follow(o.target) },
+          unlink: o.exists ? () => void this.disconnect(path, o.path!) : undefined,
         })),
       'ws-out',
     );
     if (!view.outgoing.length && !view.backlinks.length) side.append(this.div('nn-empty', tr.wsNothing));
     section(
       tr.wsLinksIn,
-      view.backlinks.map((b) => ({ path: b.path, name: b.name, sub: b.contexts[0] })),
+      view.backlinks.map((b) => ({ path: b.path, name: b.name, sub: b.contexts[0], unlink: () => void this.disconnect(path, b.path) })),
       'ws-in',
     );
     section(
@@ -861,7 +868,39 @@ export class Workspace {
     else go.disabled = true;
     row.append(go);
     if (r.action) row.append(this.button(r.action.label, r.action.run, 'nn-small'));
+    if (r.unlink) {
+      const tr = t();
+      const run = r.unlink;
+      let armed = 0;
+      const btn = this.button(
+        tr.unlink,
+        () => {
+          // first press asks, a second within a few seconds takes the link away
+          if (armed && Date.now() - armed < 4000) return run();
+          armed = Date.now();
+          btn.textContent = tr.unlinkConfirm;
+          btn.classList.add('nn-armed');
+          setTimeout(() => {
+            if (!btn.isConnected) return;
+            armed = 0;
+            btn.textContent = tr.unlink;
+            btn.classList.remove('nn-armed');
+          }, 4000);
+        },
+        'nn-small nn-unlink',
+        'ws-unlink',
+      );
+      btn.title = tr.unlink;
+      row.append(btn);
+    }
     return row;
+  }
+
+  /** Take away every link between two notes, both ways (the text of the links goes from both notes). */
+  private async disconnect(a: string, b: string): Promise<void> {
+    await this.saveNow();
+    const written = await this.deps.library.unlink(a, b);
+    if (written.length) this.deps.toast(t().unlinked);
   }
 
   private async connect(from: string, to: string): Promise<void> {
