@@ -56,6 +56,8 @@ export function markLaunch(now = Date.now()): void {
 export interface Handoff {
   open: string | null;
   at: number;
+  /** the build of the page that left it (a 2D window still on an older build reloads first) */
+  build?: string;
 }
 
 export function leaveHandoff(h: Handoff): void {
@@ -67,8 +69,17 @@ export function takeHandoff(): Handoff | null {
   const h = local.getJSON<Partial<Handoff> | null>(KEYS.handoff, null);
   if (local.get(KEYS.handoff) !== null) local.remove(KEYS.handoff);
   if (!h || typeof h !== 'object') return null;
-  return { open: typeof h.open === 'string' ? h.open : null, at: Number(h.at) || 0 };
+  return { open: typeof h.open === 'string' ? h.open : null, at: Number(h.at) || 0, ...(typeof h.build === 'string' ? { build: h.build } : {}) };
 }
+
+/** The build the waiting handoff came from, without taking it. */
+export function handoffBuild(): string | null {
+  const h = local.getJSON<Partial<Handoff> | null>(KEYS.handoff, null);
+  return h && typeof h.build === 'string' ? h.build : null;
+}
+
+/** Which build this page runs: the address of its own script (it changes with every release). */
+export const BUILD = import.meta.url;
 
 export function hasHandoff(): boolean {
   return local.get(KEYS.handoff) !== null;

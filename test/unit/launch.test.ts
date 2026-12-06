@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { hasHandoff, lastMode, leaveHandoff, rememberMode, takeHandoff, windowKind } from '../../src/app/launch';
+import { handoffBuild, hasHandoff, lastMode, leaveHandoff, rememberMode, takeHandoff, windowKind } from '../../src/app/launch';
 import { KEYS } from '../../src/storage/local';
 
 beforeEach(() => {
@@ -36,6 +36,15 @@ describe('the handoff between the windows', () => {
     expect(takeHandoff()).toEqual({ open: 'Sleep.md', at: 5 });
     expect(hasHandoff()).toBe(false);
     expect(takeHandoff()).toBeNull();
+  });
+
+  it('says which build left it, without taking it', () => {
+    leaveHandoff({ open: null, at: 1, build: 'https://x/assets/index-new.js' });
+    expect(handoffBuild()).toBe('https://x/assets/index-new.js');
+    expect(hasHandoff()).toBe(true);
+    expect(takeHandoff()).toEqual({ open: null, at: 1, build: 'https://x/assets/index-new.js' });
+    leaveHandoff({ open: null, at: 1 });
+    expect(handoffBuild()).toBeNull();
   });
 
   it('carries the note to show (or none)', () => {

@@ -6,7 +6,20 @@ import { createSystem, SessionMode, World } from '@iwsdk/core';
 import projectOptions from 'virtual:iwsdk-project';
 import { chooseLibrary, sampleAttachments, sampleFiles, samplePaths, topUpSample } from './app/bootstrap';
 import { detectLocale, setLocale } from './app/i18n';
-import { hasHandoff, lastMode, leaveHandoff, markLaunch, pageEnv, rememberMode, takeHandoff, windowKind, XR_WINDOW, type XrMode } from './app/launch';
+import {
+  BUILD,
+  handoffBuild,
+  hasHandoff,
+  lastMode,
+  leaveHandoff,
+  markLaunch,
+  pageEnv,
+  rememberMode,
+  takeHandoff,
+  windowKind,
+  XR_WINDOW,
+  type XrMode,
+} from './app/launch';
 import { Library } from './app/library';
 import { IdbStore } from './storage/store';
 import { Landing } from './web/landing';
@@ -86,7 +99,7 @@ async function main(): Promise<void> {
   app = new NetNoteApp(world, library, {
     onExit: () => {
       if (headsetOnly) {
-        leaveHandoff({ open: app?.graph.selected ?? null, at: Date.now() });
+        leaveHandoff({ open: app?.graph.selected ?? null, at: Date.now(), build: BUILD });
         return;
       }
       workspace.hidden = false;
@@ -163,7 +176,19 @@ async function main(): Promise<void> {
     // the first one just opened (it flashed up and was gone). One pick-up at a time.
     let picking: Promise<void> = Promise.resolve();
     const pickUp = async (): Promise<void> => {
-      if (!hasHandoff()) return;
+      if (!hasHandoff()) {
+        // marks made in the headset show even when its window left no note
+        await workspace.refreshLater();
+        return;
+      }
+      // this window has been open since before an update the headset window already runs: load the
+      // new version first (it picks the handoff up when it starts), once
+      const build = handoffBuild();
+      if (build && build !== BUILD && sessionStorage.getItem('netnote.reloadedFor') !== build) {
+        sessionStorage.setItem('netnote.reloadedFor', build);
+        location.reload();
+        return;
+      }
       const h = takeHandoff();
       if (library.meta) await library.open(library.meta.id);
       await landing.refresh();
@@ -181,6 +206,8 @@ async function main(): Promise<void> {
     window.addEventListener('storage', (e) => {
       if (e.key === KEYS.handoff && e.newValue) pickUpOnce();
     });
+    // started (or reloaded) with a handoff already waiting
+    if (hasHandoff()) pickUpOnce();
   }
 
   // the system language changed while the page is open: follow it, without a reload
