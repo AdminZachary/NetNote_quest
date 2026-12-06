@@ -83,10 +83,13 @@ async function main(): Promise<void> {
   // a new opening of the app (or of the page): the first time into the headset starts dark and two
   // claps bring everything out; later times in, it is all already out
   if (!headsetOnly) markLaunch();
+  // the headset window asked the 2D window to open a note for writing: leaving the room after that
+  // must not leave a second note ("show this one") that would replace the request
+  let editHanded = false;
   app = new NetNoteApp(world, library, {
     onExit: () => {
       if (headsetOnly) {
-        leaveHandoff({ open: app?.graph.selected ?? null, at: Date.now() });
+        if (!editHanded) leaveHandoff({ open: app?.graph.selected ?? null, at: Date.now() });
         return;
       }
       workspace.hidden = false;
@@ -96,6 +99,7 @@ async function main(): Promise<void> {
     // changing what a note says: in the 2D page, opened ready to write
     onEdit: (path) => {
       if (headsetOnly) {
+        editHanded = true;
         leaveHandoff({ edit: path, at: Date.now() });
         return;
       }
@@ -166,8 +170,12 @@ async function main(): Promise<void> {
   // back in the 2D window after the headset window closed: show what you made in there, and the note
   // you were on (or the one you asked to change)
   if (viaHeadsetWindow) {
+    // Only when the headset window left a note: the storage event and the window coming back into view
+    // both arrive for one return, and reloading the library a second time would close the note that
+    // the first one just opened (it flashed up and was gone). One pick-up at a time.
+    let picking: Promise<void> = Promise.resolve();
     const pickUp = async (): Promise<void> => {
-      if (document.hidden && !hasHandoff()) return;
+      if (!hasHandoff()) return;
       const h = takeHandoff();
       if (library.meta) await library.open(library.meta.id);
       await landing.refresh();
@@ -176,11 +184,14 @@ async function main(): Promise<void> {
       if ('edit' in h) await workspace.edit(h.edit);
       else if (h.open) await workspace.open(h.open);
     };
+    const pickUpOnce = (): void => {
+      picking = picking.then(pickUp).catch(() => undefined);
+    };
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) void pickUp().catch(() => undefined);
+      if (!document.hidden) pickUpOnce();
     });
     window.addEventListener('storage', (e) => {
-      if (e.key === KEYS.handoff && e.newValue) void pickUp().catch(() => undefined);
+      if (e.key === KEYS.handoff && e.newValue) pickUpOnce();
     });
   }
 
