@@ -786,6 +786,7 @@ async function wall(browser) {
   });
   if (process.env.E2E_SHOTS) {
     const fs = await import('node:fs');
+    const { Buffer } = await import('node:buffer');
     fs.writeFileSync(process.env.E2E_SHOTS + '/wall-card.png', Buffer.from(face.png.split(',')[1], 'base64'));
     fs.writeFileSync(process.env.E2E_SHOTS + '/wall-tag.png', Buffer.from(face.tagPng.split(',')[1], 'base64'));
   }
