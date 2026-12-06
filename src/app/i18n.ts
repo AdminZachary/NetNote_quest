@@ -35,6 +35,8 @@ const en = {
   later: '✎ Write later',
   laterOn: '✎ Marked to write',
   laterMarked: (name: string) => `“${name}” waits in the 2D page, to write`,
+  wristTo2D: '⏏ Back to 2D',
+  wristWaiting: (n: number) => `${n} to write`,
   laterUnmarked: 'No longer marked to write',
   toWall: 'To wall',
   linkIt: 'Link',
@@ -195,7 +197,8 @@ const en = {
   tipConnect: 'Pinch a star and drag it onto another to connect them',
   demoPalm: 'Palm',
   demoBack: 'Back',
-  tipMenu: 'The menu floats just below your view. Turn your left palm towards you and give a quick pinch with that hand to hide or show it',
+  tipMenu:
+    'The menu floats just below your view. Turn your left palm towards you and give a quick pinch with that hand to hide or show it. Back to 2D waits on that wrist: touch it to go write',
   // insight phrasing
   sharedLinks: (names: string[]) => `both link to ${names.map((n) => `“${n}”`).join(', ')}`,
   sharedTerms: (terms: string[]) => `both talk about ${terms.map((t) => `“${t}”`).join(', ')}`,
@@ -358,6 +361,8 @@ const zh: Dict = {
   later: '✎ 稍后写',
   laterOn: '✎ 已标待写',
   laterMarked: (name) => `「${name}」已放进 2D 的待写`,
+  wristTo2D: '⏏ 回到 2D',
+  wristWaiting: (n) => `${n} 篇待写`,
   laterUnmarked: '已取消待写',
   toWall: '上墙',
   linkIt: '连上',
@@ -510,7 +515,7 @@ const zh: Dict = {
   tipConnect: '捏住一颗星拖到另一颗上，就能把它们连起来',
   demoPalm: '手掌',
   demoBack: '手背',
-  tipMenu: '菜单在视线下方；左手掌心朝向自己，用左手快速捏一下，就能收起或显示',
+  tipMenu: '菜单在视线下方；左手掌心朝向自己，用左手快速捏一下，就能收起或显示；那只手腕上有「回到 2D」，点一下就回去写',
   sharedLinks: (names) => `都链接了${names.map((n) => `「${n}」`).join('')}`,
   sharedTerms: (terms) => `都谈到${terms.map((t) => `「${t}」`).join('')}`,
   gapNone: (a, b, terms) =>

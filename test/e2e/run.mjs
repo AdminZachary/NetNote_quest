@@ -610,7 +610,8 @@ async function immersive(browser) {
     const marked = ((await library.getState('later')) ?? []).map((x) => x.path ?? x.title);
     // leave the headset: the 2D page lists what was marked, at the top
     const exitXR = a.world.exitXR;
-    a.world.exitXR = () => {};
+    // (the session itself stays, for the rest of this run: ending it hands over the same way)
+    a.world.exitXR = () => a.opts.onExit();
     a.dock.repaint();
     const e = a.dock.regionCenter('exit');
     a.dock.clickAt(e.x, e.y);
@@ -702,6 +703,49 @@ async function immersive(browser) {
     return { held, after: card.scrolled };
   });
   check('pinching a long note and dragging it up scrolls the text', scrolled.held > 250, JSON.stringify(scrolled));
+  // the left palm towards you shows the way back to 2D on the wrist, with how many notes wait
+  const wrist = await page.evaluate(async () => {
+    const { app: a } = window.netnote;
+    const V = a.wrist.mesh.position.constructor;
+    const eye = new V(0, 1.6, 0);
+    a.placeWrist({ centre: new V(-0.15, 1.25, -0.3), normal: new V(0.3, 0.6, 0.7).normalize() }, eye);
+    a.wrist.repaint();
+    const shown = a.wrist.mesh.visible;
+    const near = a.wrist.mesh.position.distanceTo(new V(-0.15, 1.25, -0.3)) < 0.15;
+    const exitXR = a.world.exitXR;
+    let left = 0;
+    a.world.exitXR = () => left++;
+    const r = a.wrist.regionCenter('to2d');
+    a.wrist.clickAt(r.x, r.y);
+    a.world.exitXR = exitXR;
+    a.placeWrist(null, eye);
+    return { shown, near, left, hidden: !a.wrist.mesh.visible };
+  });
+  check(
+    'the left palm towards you shows "Back to 2D" on the wrist; touching it leaves the headset',
+    wrist.shown && wrist.near && wrist.left === 1 && wrist.hidden,
+    JSON.stringify(wrist),
+  );
+  // leaving by the system's own way (not the menu) hands over to 2D as well, once
+  const sysExit = await page.evaluate(async () => {
+    const { app: a, workspace } = window.netnote;
+    const onExit = a.opts.onExit;
+    let calls = 0;
+    a.opts.onExit = () => {
+      calls++;
+      onExit();
+    };
+    workspace.hidden = true;
+    await a.world.session.end();
+    await new Promise((r) => setTimeout(r, 800));
+    a.opts.onExit = onExit;
+    return { calls, shown: !workspace.hidden, list: !!document.querySelector('[data-testid=ws-later]') };
+  });
+  check(
+    'ending the session any way (system button, headset off) opens the 2D page once, with the marks',
+    sysExit.calls === 1 && sysExit.shown,
+    JSON.stringify(sysExit),
+  );
   await ready(page);
   const after = await page.evaluate((a) => window.netnote.library.vault.notes.get(a).raw, pair[0]);
   check('the new link survives a reload (IndexedDB)', after.includes(`[[${name}]]`));
@@ -2033,7 +2077,7 @@ async function handsDirect(browser) {
   const pressed = await poke('recenter');
   check('a fingertip press on the menu works (no ray needed)', pressed.acted === 'recenter', String(pressed.acted));
   const onlyMenu = await page.evaluate(() => window.netnote.app.pokeable.map((o) => o.name).sort());
-  check('only the menu bar answers a fingertip; other panels take the ray', onlyMenu.join() === 'dock,tools', onlyMenu.join());
+  check('only the menu bar and the wrist button answer a fingertip; other panels take the ray', onlyMenu.join() === 'dock,tools,wrist', onlyMenu.join());
   check('with hands, the menu sits within reach of a fingertip', pressed.dist < 0.56, `${pressed.dist.toFixed(2)} m`);
   // body-fitted spots in the headset: the companion front-left, low and near; the wall's cards within a
   // head turn (plus a little shoulder) and between eye level and a comfortable look down

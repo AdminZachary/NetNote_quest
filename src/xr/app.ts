@@ -57,6 +57,7 @@ import {
 } from './room/placement';
 import { COLORS, ERGO } from './theme';
 import { Dock, type DockAction } from './ui/dock';
+import { WristButton } from './ui/wrist';
 import { Hint } from './ui/hint';
 import { NoteCard, type CardMedia } from './ui/note-card';
 import { Surface, type XRPointerEvent } from './ui/surface';
@@ -207,6 +208,8 @@ export class NetNoteApp {
   readonly graph = new GraphView();
   readonly env = new Environment();
   readonly dock = new Dock();
+  /** the way back to 2D on the left wrist (palm towards you) */
+  readonly wrist = new WristButton();
   readonly hint = new Hint();
   /** a picture or a PDF, on its own panel */
   /** the picture / PDF panel the next file opens in (the others stay where they were put, or in decks) */
@@ -424,9 +427,10 @@ export class NetNoteApp {
     scene.add(this.env.group, this.rubber, this.wall.group, this.materializer.group, this.shatter.group, this.boot.group);
     this.register(this.catcher, false);
     this.register(this.graph.root, false);
-    // only the floating menu bar answers a fingertip; every other panel is for the ray (they sit at
+    // only the floating menu bar (and the wrist button) answer a fingertip; every other panel is for the ray (they sit at
     // reading distance, out of reach, and touch there would only fight the ray)
     this.register(this.dock.mesh, true);
+    this.register(this.wrist.mesh, true);
     this.register(this.insightsPanel.mesh, false);
     this.register(this.viewer.mesh, false);
     this.bindPanelDrag(this.viewer);
@@ -494,6 +498,7 @@ export class NetNoteApp {
     this.bindGraph();
     this.bindCatcher();
     this.dock.onAction = (id) => this.onDock(id as DockAction);
+    this.wrist.onAction = () => this.onDock('exit');
 
     library.on('changed', () => this.refresh(false));
     library.on('insights', () => this.refresh(false));
@@ -654,6 +659,9 @@ export class NetNoteApp {
     this.hint.show('');
     this.readFovDesktop();
     this.recenter();
+    // however the session ended (the menu, the system button, the headset taken off for good):
+    // the 2D page carries on with what you were looking at and what you marked to write
+    this.opts.onExit?.();
   }
 
   private readFov(): void {
@@ -723,7 +731,7 @@ export class NetNoteApp {
       for (const c of this.cards) if (c.mediaLoading && c.mesh.visible) c.invalidate();
       for (const v of this.viewers) if (v.loading && v.mesh.visible) v.invalidate();
     }
-    for (const s of [this.dock, this.tools, this.insightsPanel, this.wallBar, ...this.viewers, ...this.cards, ...this.tags, ...this.pileChips]) {
+    for (const s of [this.dock, this.wrist, this.tools, this.insightsPanel, this.wallBar, ...this.viewers, ...this.cards, ...this.tags, ...this.pileChips]) {
       s.update();
       s.tickGlass(dt, reduced);
     }
@@ -2498,6 +2506,7 @@ export class NetNoteApp {
       this.wasPalmUp = palmUp;
       if (palm) this.sound.play(palmUp ? 'open' : 'close', palm.centre, null);
     }
+    this.placeWrist(palmUp ? palm : null, eye);
     this.updateFists(eye);
     this.updatePinches();
     this.updateGrab();
@@ -2508,6 +2517,16 @@ export class NetNoteApp {
   }
 
   private readonly palmUp = new PalmUp();
+
+  /** The way back to 2D floats just above the left palm while it faces you. */
+  private placeWrist(palm: PalmPose | null, eye: Vector3): void {
+    this.wrist.mesh.visible = !!palm;
+    if (!palm) return;
+    this.wrist.setWaiting(this.later.size);
+    const up = new Vector3(0, 1, 0);
+    this.wrist.mesh.position.copy(palm.centre).addScaledVector(palm.normal, 0.06).addScaledVector(up, 0.06);
+    faceTowards(this.wrist.mesh, eye);
+  }
   private wasPalmUp = false;
 
   /** The left palm (centre and facing) from the tracked hand joints, or null without a left hand. */
@@ -3318,7 +3337,7 @@ export class NetNoteApp {
     ).input;
     const mp = input?.xr?.multiPointers;
     if (!mp || !this.immersive) return;
-    const panels = [this.dock, this.tools].filter((p) => p.mesh.visible);
+    const panels = [this.dock, this.tools, this.wrist].filter((p) => p.mesh.visible);
     for (const h of ['left', 'right'] as const) {
       const tipObj = this.world.player.indexTipSpaces[h];
       tipObj.updateMatrixWorld();
@@ -3499,8 +3518,9 @@ export class NetNoteApp {
         else this.openInsights();
         break;
       case 'exit':
+        // leaving the session hands over to 2D (onExitSession), the same as the system's own exit
         if (this.immersive) this.world.exitXR();
-        this.opts.onExit?.();
+        else this.opts.onExit?.();
         break;
       default:
         this.toast(a);
