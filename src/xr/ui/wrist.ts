@@ -1,5 +1,5 @@
 /**
- * The way back to 2D, on your left wrist: it shows while your left palm faces you (the same gesture
+ * The way back to 2D, on the middle of your left forearm: it shows while your left palm faces you (the same gesture
  * that brings the menu out) and says how many notes wait to be written. Touch it, or point and pinch.
  */
 import { t } from '../../app/i18n';

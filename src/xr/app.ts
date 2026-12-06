@@ -164,6 +164,8 @@ interface PanelDrag {
 
 /** Toss a card faster than this (sideways or away, m/s) as you let go and it goes back into its star. */
 export const TOSS_SPEED = 1.3;
+/** metres from the wrist back along the forearm to its middle, where the Back to 2D button sits */
+const FOREARM_MID = 0.12;
 /** a hand opening this fast (m/s) while holding a stack throws it away */
 export const THROW_SPEED = 1.0;
 /** a thrown stack is crushed into a ball of light in this long (ms), then it bursts */
@@ -2521,13 +2523,14 @@ export class NetNoteApp {
 
   private readonly palmUp = new PalmUp();
 
-  /** The way back to 2D floats just above the left palm while it faces you. */
+  /** The way back to 2D sits on the left forearm while the palm faces you. */
   private placeWrist(palm: PalmPose | null, eye: Vector3): void {
     this.wrist.mesh.visible = !!palm;
     if (!palm) return;
     this.wrist.setWaiting(this.later.size);
-    const up = new Vector3(0, 1, 0);
-    this.wrist.mesh.position.copy(palm.centre).addScaledVector(palm.normal, 0.06).addScaledVector(up, 0.06);
+    // on the middle of the inner forearm, a little off the skin: away from the hand, so the pinch
+    // that opens the menu (or anything the hand does) cannot touch it by accident
+    this.wrist.mesh.position.copy(palm.wrist).addScaledVector(palm.axis, -FOREARM_MID).addScaledVector(palm.normal, 0.035);
     faceTowards(this.wrist.mesh, eye);
   }
   private wasPalmUp = false;

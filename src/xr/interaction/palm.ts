@@ -10,6 +10,10 @@ export interface PalmPose {
   centre: Vector3;
   /** unit vector out of the palm (the side you would hold something on) */
   normal: Vector3;
+  /** the wrist joint */
+  wrist: Vector3;
+  /** unit vector from the wrist towards the knuckles (the forearm runs the other way) */
+  axis: Vector3;
 }
 
 /**
@@ -23,7 +27,9 @@ export function palmPose(wrist: Vector3, indexMeta: Vector3, pinkyMeta: Vector3,
   const n = new Vector3().crossVectors(a, b);
   if (handedness === 'left') n.negate();
   if (n.lengthSq() < 1e-10) n.set(0, 1, 0);
-  return { centre: wrist.clone().lerp(middleKnuckle, 0.55), normal: n.normalize() };
+  const axis = middleKnuckle.clone().sub(wrist);
+  if (axis.lengthSq() < 1e-10) axis.set(0, 1, 0);
+  return { centre: wrist.clone().lerp(middleKnuckle, 0.55), normal: n.normalize(), wrist: wrist.clone(), axis: axis.normalize() };
 }
 
 /** How squarely the palm faces the eyes: 1 = straight at you, 0 = edge on, < 0 = turned away. */

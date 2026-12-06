@@ -740,10 +740,13 @@ async function immersive(browser) {
     const { app: a } = window.netnote;
     const V = a.wrist.mesh.position.constructor;
     const eye = new V(0, 1.6, 0);
-    a.placeWrist({ centre: new V(-0.15, 1.25, -0.3), normal: new V(0.3, 0.6, 0.7).normalize() }, eye);
+    const wristAt = new V(-0.15, 1.2, -0.3);
+    a.placeWrist({ centre: new V(-0.15, 1.25, -0.3), normal: new V(0.3, 0.2, 0.9).normalize(), wrist: wristAt, axis: new V(0, 1, 0) }, eye);
     a.wrist.repaint();
     const shown = a.wrist.mesh.visible;
-    const near = a.wrist.mesh.position.distanceTo(new V(-0.15, 1.25, -0.3)) < 0.15;
+    // on the forearm: about 12 cm back from the wrist, not over the hand
+    const back = wristAt.y - a.wrist.mesh.position.y;
+    const near = back > 0.09 && back < 0.15;
     const exitXR = a.world.exitXR;
     let left = 0;
     a.world.exitXR = () => left++;
@@ -754,7 +757,7 @@ async function immersive(browser) {
     return { shown, near, left, hidden: !a.wrist.mesh.visible };
   });
   check(
-    'the left palm towards you shows "Back to 2D" on the wrist; touching it leaves the headset',
+    'the left palm towards you shows "Back to 2D" on the middle of the forearm; touching it leaves the headset',
     wrist.shown && wrist.near && wrist.left === 1 && wrist.hidden,
     JSON.stringify(wrist),
   );
