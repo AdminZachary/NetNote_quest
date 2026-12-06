@@ -23,10 +23,26 @@ export function curl(wrist: Vector3, knuckle: Vector3, tip: Vector3): number {
  */
 export function isFist(joints: readonly Vector3[], was: boolean): boolean {
   const w = joints[0]!;
-  const limit = was ? 1.35 : 1.15;
+  // (letting go used to need the fingers back past 1.35: a hand opened loosely, or one the tracker
+  // still sees half curled, kept holding the panel)
+  const limit = was ? 1.25 : 1.15;
   let curled = 0;
   for (let i = 0; i < FINGERS.length; i++) {
     if (curl(w, joints[1 + i * 2]!, joints[2 + i * 2]!) < limit) curled++;
   }
   return curled >= 3;
+}
+
+/**
+ * Is the hand clearly open (most fingers out, about straight)? A new grab waits for this after the
+ * last one, so a hand that only loosened a little, or a tracker unsure of the fingers, cannot pick the
+ * panel straight up again.
+ */
+export function isOpen(joints: readonly Vector3[]): boolean {
+  const w = joints[0]!;
+  let open = 0;
+  for (let i = 0; i < FINGERS.length; i++) {
+    if (curl(w, joints[1 + i * 2]!, joints[2 + i * 2]!) > 1.35) open++;
+  }
+  return open >= 3;
 }

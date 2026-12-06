@@ -100,7 +100,7 @@ import {
 import { HANDLE_SPOT, moveWall, WallHandle } from './wall/wall-handle';
 import { Territories } from './overview/territories';
 import { InsightsPanel } from './ui/insights-panel';
-import { FIST_JOINTS, isFist } from './interaction/fist';
+import { FIST_JOINTS, isFist, isOpen } from './interaction/fist';
 import { CLAP_NEAR, CLAP_NEAR_PADS, ClapCounter } from './interaction/clap';
 import { FLICK_JOINTS, FlickDetector } from './interaction/flick';
 import { Shatter } from './motion/shatter';
@@ -2544,8 +2544,8 @@ export class NetNoteApp {
   }
 
   private readonly fists = {
-    left: { on: false, since: 0, at: new Vector3() },
-    right: { on: false, since: 0, at: new Vector3() },
+    left: { on: false, since: 0, at: new Vector3(), open: true, openFrames: 0 },
+    right: { on: false, since: 0, at: new Vector3(), open: true, openFrames: 0 },
   };
   /** tests: the hands' shape (the emulator's hands cannot close) */
   fistOverride: { left: boolean; right: boolean } | null = null;
@@ -2759,10 +2759,13 @@ export class NetNoteApp {
       const f = this.fists[h];
       const gate = this.gestureGate[h];
       this.fistWas[h] = f.on;
+      if (f.open) gate.armed = true;
       if (!f.on) {
         gate.tried = false;
         continue;
       }
+      // after a grab, a new one waits for the hand to have opened properly
+      if (!gate.armed) continue;
       // a fist held still a moment (not the thumb holding a finger back for a flick, which lets go at once)
       if (gate.tried || now - f.since < GRAB_HOLD_MS || now < gate.noGrabUntil || this.grab || this.pull) continue;
       if (this.fists[h === 'left' ? 'right' : 'left'].on) continue;
@@ -2774,6 +2777,7 @@ export class NetNoteApp {
       const base = deck ? deck.base : { p: p.mesh.position.clone(), q: p.mesh.quaternion.clone() };
       for (const c of panels) this.cardTween.delete(c);
       this.tipKnown('throw');
+      gate.armed = false;
       this.grab = {
         hand: h,
         panels,
@@ -2947,7 +2951,10 @@ export class NetNoteApp {
   grabSqueeze = 1;
   private fistWas = { left: false, right: false };
   /** keeps the grab and the flick apart, per hand */
-  private gestureGate = { left: { tried: false, noGrabUntil: 0, noFlickUntil: 0 }, right: { tried: false, noGrabUntil: 0, noFlickUntil: 0 } };
+  private gestureGate = {
+    left: { tried: false, noGrabUntil: 0, noFlickUntil: 0, armed: true },
+    right: { tried: false, noGrabUntil: 0, noFlickUntil: 0, armed: true },
+  };
   /** how the last held stack was let go (tests) */
   lastLetGo: { speed: number; towardsYou: boolean; n: number; trail: number[][] } | null = null;
 
@@ -3149,8 +3156,10 @@ export class NetNoteApp {
       let on = false;
       // only the pull reads fists, and it needs the web out (this also keeps the per-frame joint reads down)
       const j = this.immersive && this.graphShown ? this.joints(h, [...(FIST_JOINTS as XRHandJoint[]), 'middle-finger-metacarpal']) : null;
+      st.open = true;
       if (j) {
         on = this.fistOverride ? this.fistOverride[h] : isFist(j, was);
+        st.open = this.fistOverride ? !this.fistOverride[h] : isOpen(j);
         // where the fist is: the middle of the back of the hand
         st.at.copy(j[FIST_JOINTS.length]!);
       } else if (this.immersive && this.graphShown) {
@@ -3162,6 +3171,12 @@ export class NetNoteApp {
           on = st.at.distanceTo(eye) > 0.3;
         }
       }
+      // a held fist lets go after two open frames in a row (one noisy frame does not drop what you hold);
+      // a hand no longer tracked lets go at once
+      if (was && !on && j && !st.open) {
+        st.openFrames++;
+        if (st.openFrames < 2) on = true;
+      } else st.openFrames = 0;
       st.on = on;
       if (on && !was) st.since = now;
     }

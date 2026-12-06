@@ -1,6 +1,6 @@
 import { Vector3 } from '@iwsdk/core';
 import { describe, expect, it } from 'vitest';
-import { FIST_JOINTS, isFist } from '../../src/xr/interaction/fist';
+import { FIST_JOINTS, isFist, isOpen } from '../../src/xr/interaction/fist';
 
 /** A hand with the wrist at the origin, knuckles 9 cm out, and each fingertip at `tip` cm from the wrist. */
 const hand = (tips: number[]): Vector3[] => {
@@ -26,5 +26,15 @@ describe('fist', () => {
     expect(isFist(hand([16, 7, 7, 7]), false)).toBe(true);
     expect(isFist(hand([11, 11, 11, 11]), false)).toBe(false);
     expect(isFist(hand([11, 11, 11, 11]), true)).toBe(true);
+  });
+  it('a hand opened loosely lets go (it no longer keeps holding)', () => {
+    expect(isFist(hand([12, 12, 12, 12]), true)).toBe(false);
+    expect(isFist(hand([12, 7, 7, 7]), true)).toBe(true);
+  });
+  it('a new grab waits for a hand clearly open', () => {
+    expect(isOpen(hand([17, 18, 17, 15]))).toBe(true);
+    expect(isOpen(hand([14, 14, 13.5, 12]))).toBe(true); // relaxed
+    expect(isOpen(hand([12, 12, 12, 12]))).toBe(false); // only loosened
+    expect(isOpen(hand([7, 7, 7.5, 7]))).toBe(false);
   });
 });
