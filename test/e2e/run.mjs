@@ -593,7 +593,7 @@ async function immersive(browser) {
     linked.raw.includes(`[[${name}]]`) && !linked.composer,
     linked.raw.slice(-80),
   );
-  // the headset is only for arranging: a card has two buttons, and "✎ Write later" only marks it for the 2D page
+  // the headset is only for arranging: no writing button on a card, and "✎ Write later" only marks it for the 2D page
   const later = await page.evaluate(async () => {
     const { app: a, workspace, library } = window.netnote;
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -601,7 +601,7 @@ async function immersive(browser) {
     await wait(400);
     const c = a.cards.find((x) => x.path === 'Sleep.md');
     c.repaint();
-    const buttons = ['wall', 'later', 'edit', 'pin', 'delete', 'path', 'append', 'rename'].filter((id) => c.regionCenter(id));
+    const buttons = ['wall', 'pin', 'later', 'delete', 'path', 'edit', 'append', 'rename'].filter((id) => c.regionCenter(id));
     const r = c.regionCenter('later');
     c.clickAt(r.x, r.y);
     await wait(400);
@@ -640,7 +640,11 @@ async function immersive(browser) {
       noTyping: !('input' in a) && !('composer' in a) && !('search' in a) && !('editor' in a),
     };
   });
-  check('a card has just two buttons: to the wall, and write later', later.buttons.join() === 'wall,later', later.buttons.join());
+  check(
+    'a card keeps To wall, Pin, Delete and Path to…, and its only writing button is Write later',
+    later.buttons.join() === 'wall,pin,later,delete,path',
+    later.buttons.join(),
+  );
   check(
     '"✎ Write later" marks a note (and an unwritten idea) for the 2D page',
     later.marked.includes('Sleep.md') && later.marked.includes('Walking clears the head'),
@@ -1587,6 +1591,37 @@ async function insights(browser) {
   await ctx.close();
 }
 
+async function editing(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await ready(page);
+  const press = (id) =>
+    page.evaluate((id) => {
+      const c = window.netnote.app.cards[0];
+      c.repaint();
+      const r = c.regionCenter(id);
+      c.clickAt(r.x, r.y);
+    }, id);
+  await page.evaluate(() => window.netnote.app.select('Habit loop.md'));
+  // every action on a card has its button (none pushed off the top row)
+  const buttons = await page.evaluate(() => {
+    const c = window.netnote.app.cards[0];
+    c.repaint();
+    return ['pin', 'wall', 'later', 'delete', 'path'].filter((id) => !c.regionCenter(id));
+  });
+  check('a card shows all its buttons: To wall, Pin, Write later, Delete, Path to…', buttons.length === 0, JSON.stringify(buttons));
+  await press('delete');
+  const asked = await page.evaluate(() => window.netnote.library.vault.notes.has('Habit loop.md'));
+  await press('delete');
+  await page.waitForFunction(() => window.netnote.app.state.cards.length === 0, null, { timeout: 3000 }).catch(() => undefined);
+  const gone = await page.evaluate(() => !window.netnote.library.vault.notes.has('Habit loop.md') && window.netnote.app.state.cards.length === 0);
+  check('delete asks once, then deletes and closes the card', asked && gone);
+  check('no page errors (editing)', errors.length === 0, errors[0]);
+  await ctx.close();
+}
+
 /** Mixed reality with a synthetic room: a desk in front of you and a wall on your left. */
 async function mixedReality(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
@@ -2164,6 +2199,40 @@ async function explore(browser) {
   check('data flows along the links of the note you read', m.flows > 0, `${m.flows} particles`);
   check('a thread ties the card to its star', m.tethers >= 1);
 
+  // path finder: from Memory.md to a note three links away
+  const far = await app(() => {
+    const g = window.netnote.app.graph;
+    const v = window.netnote.library.vault;
+    const dist = new Map([['Memory.md', 0]]);
+    let q = ['Memory.md'];
+    while (q.length) {
+      const n = [];
+      for (const id of q)
+        for (const m of g.neighboursOf(id))
+          if (!dist.has(m)) {
+            dist.set(m, dist.get(id) + 1);
+            n.push(m);
+          }
+      q = n;
+    }
+    return [...dist].find(([id, d]) => d >= 3 && v.notes.has(id))?.[0] ?? null;
+  });
+  await app(() => {
+    const c = window.netnote.app.cards[0];
+    c.repaint();
+    const r = c.regionCenter('path');
+    c.clickAt(r.x, r.y);
+  });
+  const picking = (await state(page)).pathPick;
+  await app((id) => window.netnote.app.select(id), far);
+  const s1 = await state(page);
+  check(
+    '"path to…" then a second note finds the chain of links',
+    picking === 'Memory.md' && s1.path?.length >= 4 && s1.path.at(-1) === far,
+    s1.path?.join(' → '),
+  );
+  check('the found path lights up and flows gold', s1.flows > 0);
+
   // the More row: time machine, tour, sound, motion
   await app(() => window.netnote.app.onDock('more'));
   check('"More" opens the row of extras above the menu', (await state(page)).tools);
@@ -2271,7 +2340,7 @@ const server = process.env.E2E_URL ? null : await createServer({ server: { port:
 await server?.listen();
 const browser = await launch();
 try {
-  const all = { firstRun, desktop, immersive, wall, cardsInAir, media, insights, explore, mixedReality, handsDirect };
+  const all = { firstRun, desktop, immersive, wall, cardsInAir, media, insights, editing, explore, mixedReality, handsDirect };
   // E2E_ONLY=wall,cardsInAir runs just those scenarios (while working on them)
   const only = process.env.E2E_ONLY?.split(',');
   for (const [name, run] of Object.entries(all)) if (!only || only.includes(name)) await run(browser);

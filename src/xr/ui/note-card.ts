@@ -57,6 +57,10 @@ const LIST_ROWS = 5;
 export class NoteCard extends Surface {
   model: CardModel | null = null;
   tab: ListTab = 'out';
+  /** waiting for the second note of a path search */
+  pathPicking = false;
+  /** the delete button was pinched once: the next pinch deletes */
+  confirmDelete = false;
   /** the linked note whose Unlink button was pressed once (a second press takes the link away) */
   confirmUnlink: string | null = null;
   private lines: Line[] = [];
@@ -76,6 +80,7 @@ export class NoteCard extends Surface {
     const changed = model.view.note.path !== this.model?.view.note.path;
     this.model = model;
     if (changed) {
+      this.confirmDelete = false;
       this.confirmUnlink = null;
       this.scrollY = 0;
       this.tab = model.view.outgoing.length ? 'out' : model.view.backlinks.length ? 'in' : 'related';
@@ -120,6 +125,7 @@ export class NoteCard extends Surface {
     // actions
     const actions: [string, string, 'primary' | 'ghost' | 'gold'][] = [
       ['wall', m.onWall ? tr.offWall : tr.toWall, m.onWall ? 'gold' : 'primary'],
+      ['pin', m.pinned ? tr.unpin : tr.pin, 'ghost'],
       ['later', m.later ? tr.laterOn : tr.later, m.later ? 'gold' : 'ghost'],
     ];
     let x = PAD;
@@ -130,6 +136,31 @@ export class NoteCard extends Surface {
       drawButton(ctx, r, label, style, this.isHover(id), 30);
       this.hit({ id, ...r });
       x += w + 12;
+    }
+
+    // smaller, on the right: delete (it asks once more on the card itself), a path
+    const small = [
+      ['delete', this.confirmDelete ? tr.deleteConfirm : tr.deleteNote, this.confirmDelete ? 'danger' : 'ghost'],
+      ['path', tr.pathTo, this.pathPicking ? 'gold' : 'ghost'],
+    ] as const;
+    // as large as fits in what the row leaves (down to 18 px)
+    let size = 23;
+    const room = W - PAD - x;
+    const need = (px: number): number => {
+      ctx.font = font(px, 600);
+      return small.reduce((a, [, label]) => a + ctx.measureText(label).width + 26 + 8, 0);
+    };
+    while (size > 18 && need(size) > room) size--;
+    let rx = W - PAD;
+    for (const [id, label, style] of small) {
+      ctx.font = font(size, 600);
+      const w = ctx.measureText(label).width + 26;
+      rx -= w;
+      if (rx < x) break;
+      const r = { x: rx, y: 166, w, h: 56 };
+      drawButton(ctx, r, label, style, this.isHover(id), size);
+      this.hit({ id, ...r });
+      rx -= 8;
     }
 
     // body (scrollable)

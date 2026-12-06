@@ -126,7 +126,7 @@ const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: '#FFE8B0', pill: 
 import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
-import { countAt, nextTourStop, playbackStep, timeline, type Born } from '../core/explore/explore';
+import { countAt, nextTourStop, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
 import { KEYS, local } from '../storage/local';
 import { Onboarding, type TipKey, type TourStep } from './guide/onboarding';
 import { readPrefs, writePrefs } from '../app/prefs';
@@ -345,6 +345,7 @@ export class NetNoteApp {
   private rubber: Line;
   private catcher: Mesh;
   private pinned = new Set<string>();
+  private pathPick: string | null = null;
   private moved = new Set<Panel>();
   /** cards stacked into decks (front first) */
   readonly decks = new Decks<Panel>();
@@ -980,7 +981,17 @@ export class NetNoteApp {
     if (!opts.auto) {
       this.stopAutoTour();
       this.stopTimeMachine();
-      if (this.path && !this.path.includes(path)) {
+      if (this.pathPick) {
+        const from = this.pathPick;
+        this.pathPick = null;
+        this.hint.show('');
+        for (const c of this.cards)
+          if (c.pathPicking) {
+            c.pathPicking = false;
+            c.invalidate();
+          }
+        if (from !== path) this.findPath(from, path);
+      } else if (this.path && !this.path.includes(path)) {
         this.path = null;
         this.graph.setHighlight([]);
       }
@@ -1353,7 +1364,7 @@ export class NetNoteApp {
     if (this.fronted?.card === card && performance.now() - this.fronted.at < 350) return;
     // a folded pile on the wall only spreads out; the pinch that spread or folded it presses nothing
     if (this.pileFolded(card) || (this.wallPiles.of(card) && performance.now() - this.pileTapAt < 350)) return;
-    this.stopAutoTour();
+    if (id !== 'path') this.stopAutoTour();
     switch (id) {
       case 'close':
         this.closeCard(card);
@@ -1361,6 +1372,39 @@ export class NetNoteApp {
         this.tourDone('close');
         // closed with the button: a flick does that from anywhere
         this.offerTip('flick');
+        break;
+      case 'path':
+        if (this.pathPick === path) {
+          this.pathPick = null;
+          this.hint.show('');
+        } else {
+          this.pathPick = path;
+          this.toastTimer = 0;
+          this.hint.show(t().pathPick);
+        }
+        card.pathPicking = this.pathPick === path;
+        card.invalidate();
+        break;
+      case 'pin':
+        this.sound.play('pin', card.mesh.position, this.world.session);
+        if (this.pinned.has(path)) this.pinned.delete(path);
+        else this.pinned.add(path);
+        this.showCard(path, card);
+        break;
+      case 'delete':
+        if (!card.confirmDelete) {
+          card.confirmDelete = true;
+          card.invalidate();
+          break;
+        }
+        void this.library
+          .deleteNote(path)
+          .then(() => {
+            for (const c of this.cards.filter((x) => x.path === path)) this.closeCard(c);
+            this.layoutCards(false);
+            this.toast(t().deleted);
+          })
+          .catch((e: unknown) => this.toast(e instanceof Error ? e.message : String(e)));
         break;
       case 'later':
         void this.markLater({ path, title: this.library.vault?.notes.get(path)?.name ?? path });
@@ -3790,7 +3834,22 @@ export class NetNoteApp {
     this.tethers.set(specs);
   }
 
-  // ---------- exploring: tour, time machine ----------
+  // ---------- exploring: path finder, tour, time machine ----------
+
+  private findPath(from: string, to: string): void {
+    const p = shortestPath(from, to, this.graphNeighbours());
+    if (!p) {
+      this.path = null;
+      this.toast(t().pathNone);
+      this.sound.play('error', this.graph.worldPos(to) ?? this.home.position, this.world.session);
+      return;
+    }
+    this.path = p;
+    this.graph.setHighlight(p);
+    this.toast(t().pathFound(p.length - 1));
+    this.brain.path(p.length - 1, performance.now());
+    this.sound.play('link', this.graph.worldPos(to) ?? this.home.position, this.world.session);
+  }
 
   private graphNeighbours(): Map<string, Set<string>> {
     return new Map(this.graph.nodes.map((n) => [n.id, this.graph.neighboursOf(n.id)]));
@@ -4019,6 +4078,7 @@ export class NetNoteApp {
     selected: string | null;
     insights: boolean;
     path: string[] | null;
+    pathPick: string | null;
     touring: boolean;
     timeMachine: { shown: number; total: number } | null;
     tools: boolean;
@@ -4035,6 +4095,7 @@ export class NetNoteApp {
       selected: this.graph.selected,
       insights: this.insightsPanel.mesh.visible,
       path: this.path,
+      pathPick: this.pathPick,
       touring: !!this.touring,
       timeMachine: this.timeMachine ? { shown: this.timeMachine.i, total: this.timeMachine.list.length } : null,
       tools: this.tools.mesh.visible,
