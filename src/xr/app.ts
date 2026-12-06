@@ -127,7 +127,7 @@ const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: '#FFE8B0', pill: 
 import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
-import { countAt, nextTourStop, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
+import { countAt, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
 import { KEYS, local } from '../storage/local';
 import { Onboarding, type TipKey, type TourStep } from './guide/onboarding';
 import { readPrefs, writePrefs } from '../app/prefs';
@@ -296,7 +296,6 @@ export class NetNoteApp {
   private suggestPair: [string, string] | null = null;
   private linkRows: InsightRow[] = [];
   private questionRows: InsightRow[] = [];
-  private touring: { visited: string[]; next: number } | null = null;
   private timeMachine: { list: Born[]; i: number; acc: number; perStep: number; interval: number; doneAt: number } | null = null;
   private insightTab: InsightTab = 'links';
   private dismissed = new Set<string>();
@@ -478,7 +477,7 @@ export class NetNoteApp {
               return { a, b, aName: name(a), bName: name(b), why: r.sub };
             }),
         questions: () => this.questionRows.map((r) => r.title),
-        busy: () => !!this.touring || !!this.timeMachine || (this.immersive && (this.asleep || !this.tourComplete)),
+        busy: () => !!this.timeMachine || (this.immersive && (this.asleep || !this.tourComplete)),
       },
       performance.now(),
     );
@@ -826,7 +825,6 @@ export class NetNoteApp {
       const id = idOf(e);
       if (!id) return;
       e.stopPropagation();
-      this.stopAutoTour();
       this.turn = null; // a star you grab stays where it is
       this.sound.play('grab', e.point, this.world.session);
       const hand = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
@@ -923,7 +921,6 @@ export class NetNoteApp {
     let still = false;
     on('pointerdown', (e) => {
       still = true;
-      this.stopAutoTour();
       this.catcher.setPointerCapture(e.pointerId);
       if (isScreenPointer(e)) {
         mouse = { id: e.pointerId, x: e.point.x, y: e.point.y };
@@ -987,7 +984,6 @@ export class NetNoteApp {
     const vault = this.library.vault;
     if (!vault) return;
     if (!opts.auto) {
-      this.stopAutoTour();
       this.stopTimeMachine();
       if (this.pathPick) {
         const from = this.pathPick;
@@ -1372,7 +1368,6 @@ export class NetNoteApp {
     if (this.fronted?.card === card && performance.now() - this.fronted.at < 350) return;
     // a folded pile on the wall only spreads out; the pinch that spread or folded it presses nothing
     if (this.pileFolded(card) || (this.wallPiles.of(card) && performance.now() - this.pileTapAt < 350)) return;
-    if (id !== 'path') this.stopAutoTour();
     switch (id) {
       case 'close':
         this.closeCard(card);
@@ -3527,7 +3522,6 @@ export class NetNoteApp {
 
   private onDock(a: DockAction): void {
     this.tourDone('menu');
-    if (a !== 'more') this.stopAutoTour();
     switch (a) {
       case 'more':
         this.tools.mesh.visible = !this.tools.mesh.visible;
@@ -3808,7 +3802,6 @@ export class NetNoteApp {
     const name = (id: string): string => vault?.notes.get(id)?.name ?? this.graph.nodes[this.graph.index.get(id) ?? -1]?.name ?? id;
     const row = this.lensRows.find((r) => r.key === f.key);
     const now = performance.now();
-    this.stopAutoTour();
     this.path = null;
     this.suggestPair = [a, b];
     this.graph.setHighlight([a, b]);
@@ -3898,33 +3891,7 @@ export class NetNoteApp {
     return new Map(this.graph.nodes.map((n) => [n.id, this.graph.neighboursOf(n.id)]));
   }
 
-  private startAutoTour(): void {
-    this.stopTimeMachine();
-    this.path = null;
-    this.suggestPair = null;
-    this.graph.setHighlight([]);
-    const vault = this.library.vault;
-    if (!vault) return;
-    this.touring = { visited: [], next: performance.now() + 7000 };
-    const cur = this.graph.selected;
-    if (!cur || !vault.notes.has(cur)) {
-      const hub = this.graph.nodes.filter((n) => vault.notes.has(n.id)).sort((a, b) => b.degree - a.degree)[0];
-      if (hub) this.select(hub.id, { auto: true });
-    }
-    this.toast(t().tourOn);
-    this.brain.tour(performance.now());
-    this.syncTools();
-  }
-
-  private stopAutoTour(): void {
-    if (!this.touring) return;
-    this.touring = null;
-    this.toast(t().tourOff);
-    this.syncTools();
-  }
-
   private startTimeMachine(): void {
-    this.stopAutoTour();
     const vault = this.library.vault;
     if (!vault) return;
     const list = timeline(this.graph.nodes.filter((n) => vault.notes.has(n.id)).map((n) => ({ id: n.id, at: n.created || n.mtime })));
@@ -3950,26 +3917,6 @@ export class NetNoteApp {
 
   private updateExplore(dt: number): void {
     const now = performance.now();
-    const tour = this.touring;
-    if (tour && now > tour.next) {
-      const vault = this.library.vault;
-      const cur = this.graph.selected;
-      if (cur) tour.visited.push(cur);
-      if (tour.visited.length > 40) tour.visited.shift();
-      const next = nextTourStop(
-        cur,
-        this.graphNeighbours(),
-        (id) => this.graph.nodes[this.graph.index.get(id) ?? -1]?.degree ?? 0,
-        tour.visited,
-        Math.random,
-        (id) => !!vault?.notes.has(id),
-      );
-      if (next) {
-        this.select(next, { auto: true });
-        this.sound.play('chime', this.graph.worldPos(next) ?? this.home.position, null);
-      }
-      tour.next = now + 7000;
-    }
     const tm = this.timeMachine;
     if (!tm) return;
     if (tm.doneAt) {
@@ -3997,10 +3944,6 @@ export class NetNoteApp {
 
   private onTool(a: ToolAction): void {
     switch (a) {
-      case 'tour':
-        if (this.touring) this.stopAutoTour();
-        else this.startAutoTour();
-        break;
       case 'time':
         if (this.timeMachine) this.stopTimeMachine();
         else this.startTimeMachine();
@@ -4025,7 +3968,6 @@ export class NetNoteApp {
   }
 
   private syncTools(): void {
-    this.tools.setActive('tour', !!this.touring);
     this.tools.setActive('time', !!this.timeMachine);
     this.tools.setActive('sound', this.sound.enabled);
     this.tools.setActive('motion', !reduceMotion());
@@ -4076,7 +4018,6 @@ export class NetNoteApp {
       case 'show':
         if (!pair) return;
         // the pair lights up, gold flows between them, and the graph turns them towards you
-        this.stopAutoTour();
         this.path = null;
         this.select(pair[0], { auto: true });
         this.suggestPair = pair;
@@ -4122,7 +4063,6 @@ export class NetNoteApp {
     insights: boolean;
     path: string[] | null;
     pathPick: string | null;
-    touring: boolean;
     timeMachine: { shown: number; total: number } | null;
     tools: boolean;
     sound: boolean;
@@ -4139,7 +4079,6 @@ export class NetNoteApp {
       insights: this.insightsPanel.mesh.visible,
       path: this.path,
       pathPick: this.pathPick,
-      touring: !!this.touring,
       timeMachine: this.timeMachine ? { shown: this.timeMachine.i, total: this.timeMachine.list.length } : null,
       tools: this.tools.mesh.visible,
       sound: this.sound.enabled,

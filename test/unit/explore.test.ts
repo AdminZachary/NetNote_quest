@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countAt, nextTourStop, playbackStep, shortestPath, timeline } from '../../src/core/explore/explore';
+import { countAt, playbackStep, shortestPath, timeline } from '../../src/core/explore/explore';
 
 const graph = (edges: [string, string][]): Map<string, Set<string>> => {
   const m = new Map<string, Set<string>>();
@@ -48,37 +48,5 @@ describe('time machine', () => {
       expect(total).toBeLessThan(n < 20 ? 14 * 0.7 * 3 : 16);
       expect(interval).toBeGreaterThanOrEqual(0.04);
     }
-  });
-});
-
-describe('auto tour', () => {
-  const g = graph([
-    ['hub', 'a'],
-    ['hub', 'b'],
-    ['hub', 'c'],
-    ['z', 'y'],
-  ]);
-  const deg = (id: string): number => g.get(id)?.size ?? 0;
-  it('walks to an unvisited neighbour', () => {
-    const next = nextTourStop('hub', g, deg, ['a'], () => 0);
-    expect(['b', 'c']).toContain(next);
-  });
-  it('jumps elsewhere when every neighbour was seen', () => {
-    const next = nextTourStop('a', g, deg, ['hub'], () => 0.5);
-    expect(next).not.toBe('hub');
-    expect(next).not.toBe('a');
-  });
-  it('respects which notes are eligible', () => {
-    for (let i = 0; i < 10; i++)
-      expect(
-        nextTourStop(
-          'hub',
-          g,
-          deg,
-          [],
-          () => i / 10,
-          (id) => id !== 'b',
-        ),
-      ).not.toBe('b');
   });
 });

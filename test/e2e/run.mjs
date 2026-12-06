@@ -2332,7 +2332,7 @@ async function explore(browser) {
   );
   check('the found path lights up and flows gold', s1.flows > 0);
 
-  // the More row: time machine, tour, sound, motion
+  // the More row: time machine, sound, motion
   await app(() => window.netnote.app.onDock('more'));
   check('"More" opens the row of extras above the menu', (await state(page)).tools);
   await app(() => window.netnote.app.onTool('time'));
@@ -2353,13 +2353,10 @@ async function explore(browser) {
   await app(() => window.netnote.app.onTool('time'));
   check('stopping it shows everything again', (await state(page)).timeMachine === null);
 
-  await app(() => window.netnote.app.onTool('tour'));
-  const before = (await state(page)).selected;
-  await page.waitForTimeout(7600);
-  const s2 = await state(page);
-  check('the tour walks on to another note by itself', s2.touring && s2.selected && s2.selected !== before, `${before} → ${s2.selected}`);
-  await app(() => window.netnote.app.select('Memory.md'));
-  check('pinching anything stops the tour', !(await state(page)).touring);
+  check(
+    '"More" has no auto tour (time machine, sound, motion, companion)',
+    (await app(() => window.netnote.app.tools.actions.join())) === 'time,sound,motion,pet',
+  );
 
   await app(() => window.netnote.app.onTool('sound'));
   await app(() => window.netnote.app.onTool('motion'));

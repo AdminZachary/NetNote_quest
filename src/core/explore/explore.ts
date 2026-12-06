@@ -65,28 +65,3 @@ export function playbackStep(count: number, seconds = 14): { perStep: number; in
   const perStep = Math.max(1, Math.ceil((count * interval) / seconds));
   return { perStep, interval };
 }
-
-/**
- * Next stop of the auto tour: an unvisited neighbour (busier notes a little more likely); if there is
- * none, an unvisited connected note elsewhere; failing that, anything.
- */
-export function nextTourStop(
-  current: string | null,
-  nb: Neighbours,
-  degree: (id: string) => number,
-  visited: readonly string[],
-  rand: () => number = Math.random,
-  eligible: (id: string) => boolean = () => true,
-): string | null {
-  const seen = new Set(visited);
-  if (current) seen.add(current);
-  const all = [...nb.keys()].filter(eligible);
-  let pool = current ? [...(nb.get(current) ?? [])].filter((id) => eligible(id) && !seen.has(id)) : [];
-  if (!pool.length) pool = all.filter((id) => !seen.has(id) && degree(id) > 0);
-  if (!pool.length) pool = all.filter((id) => id !== current);
-  if (!pool.length) return null;
-  const total = pool.reduce((s, id) => s + 1 + degree(id), 0);
-  let r = rand() * total;
-  for (const id of pool) if ((r -= 1 + degree(id)) <= 0) return id;
-  return pool[pool.length - 1]!;
-}

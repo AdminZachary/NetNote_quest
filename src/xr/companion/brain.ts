@@ -231,10 +231,6 @@ export class CompanionBrain {
     if (this.quietFor(20_000, now)) this.say(t().petTime, now, { force: true });
   }
 
-  tour(now: number): void {
-    this.say(t().petTour, now, { force: true });
-  }
-
   /** You pinched it. */
   poke(now: number): void {
     this.lastActive = now;
