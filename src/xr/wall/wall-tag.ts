@@ -9,7 +9,7 @@ import { COLORS } from '../theme';
 import { Surface } from '../ui/surface';
 
 const W = 1000;
-const H = 470;
+const H = 560;
 export const TAG_W = 0.66;
 export const TAG_H = (TAG_W * H) / W;
 
@@ -47,35 +47,34 @@ export class WallTag extends Surface {
     const info = this.info;
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = '#c9b27a';
-    ctx.font = font(28, 600);
+    ctx.font = font(36, 600);
     const meta = [tr.wallGroup(this.paths.length)];
     if (info) {
       meta.push(info.links ? tr.wallLinks(info.links) : tr.wallNoLinks);
       if (info.hidden) meta.push(tr.wallHidden(info.hidden));
     }
-    ctx.fillText(meta.join('  ·  '), P, P + 26);
+    ctx.fillText(fit(ctx, meta.join('  ·  '), W - P * 2), P, P + 34);
     ctx.fillStyle = '#ffe8a8';
-    ctx.font = font(42, 700);
+    ctx.font = font(54, 700);
     const kw = !info ? tr.wallThinking : info.keywords.length ? tr.wallShared + info.keywords.join(' · ') : tr.wallNoShared;
-    ctx.fillText(fit(ctx, kw, W - P * 2), P, P + 82);
-    let y = P + 134;
+    ctx.fillText(fit(ctx, kw, W - P * 2), P, P + 106);
+    let y = P + 172;
     ctx.fillStyle = '#f3f0e6';
-    ctx.font = font(34, 500);
+    ctx.font = font(44, 500);
     for (const l of wrapClamped(ctx, this.question, W - P * 2, 3)) {
       ctx.fillText(l, P, y);
-      y += 46;
+      y += 58;
     }
     // bottom row: the candidates (bring into the group)
-    const by = H - P - 64;
-    ctx.font = font(30, 600);
+    const by = H - P - 78;
     let x = P;
-    ctx.font = font(30, 600);
+    ctx.font = font(36, 600);
     for (const c of info?.candidates ?? []) {
       const label = '＋ ' + this.name(c.path);
-      const w = Math.min(380, ctx.measureText(label).width + 44);
+      const w = Math.min(440, ctx.measureText(label).width + 48);
       if (x + w > W - P) break;
-      const r = { x, y: by, w, h: 64 };
-      drawButton(ctx, r, fit(ctx, label, w - 40), 'chip', this.isHover('add', c.path), 30);
+      const r = { x, y: by, w, h: 78 };
+      drawButton(ctx, r, fit(ctx, label, w - 40), 'chip', this.isHover('add', c.path), 36);
       this.hit({ ...r, id: 'add', data: c.path });
       x += w + 12;
     }

@@ -8,7 +8,7 @@ import type { NoteView } from '../../core/vault/vault';
 import { t } from '../../app/i18n';
 import { COLORS } from '../theme';
 import { dot, drawButton, fit, font, panelBackground, roundRect, wrapClamped, type Ctx } from './draw';
-import { layout, paintLines, parseBlocks, type Line } from './rich-text';
+import { layout, paintLines, parseBlocks, type Line, type TypeScale } from './rich-text';
 import { Surface } from './surface';
 
 export interface RelatedRow {
@@ -49,6 +49,8 @@ const H = 1250;
 const PAD = 48;
 const BODY_TOP = 250;
 const BODY_BOTTOM = 820;
+/** on the wall a card is seen from further away, at a smaller size: everything is drawn larger */
+const GLANCE_SCALE: TypeScale = { body: 54, h1: 66, h2: 60, h3: 56, lineHeight: 1.36 };
 const TABS_Y = 846;
 const ROW_H = 64;
 const LIST_TOP = 912;
@@ -57,6 +59,10 @@ const LIST_ROWS = 5;
 export class NoteCard extends Surface {
   model: CardModel | null = null;
   tab: ListTab = 'out';
+  /** hanging on the wall, not pulled forward: only the title and the opening, large */
+  glance = false;
+  private glanceLines: Line[] = [];
+  private glanceFor = '';
   /** waiting for the second note of a path search */
   pathPicking = false;
   /** the delete button was pinched once: the next pinch deletes */
@@ -97,6 +103,55 @@ export class NoteCard extends Surface {
   /** something embedded in the card was still loading when it was last painted (it animates) */
   mediaLoading = false;
 
+  /** The wall face: the title and the first lines in large type, readable from where you stand. */
+  private paintGlance(ctx: Ctx, m: CardModel): void {
+    const n = m.view.note;
+    const x = PAD;
+    const w = W - PAD * 2;
+    dot(ctx, x + 18, 84, 18, m.color);
+    ctx.fillStyle = COLORS.text;
+    ctx.font = font(84, 700);
+    ctx.textBaseline = 'middle';
+    const title = wrapClamped(ctx, n.title || n.name, w - 56, 2);
+    let y = 84;
+    for (const l of title) {
+      ctx.fillText(l, x + 56, y);
+      y += 100;
+    }
+    ctx.textBaseline = 'alphabetic';
+    if (n.tags.length) {
+      ctx.font = font(40, 500);
+      ctx.fillStyle = COLORS.textDim;
+      ctx.fillText(
+        fit(
+          ctx,
+          n.tags
+            .slice(0, 3)
+            .map((t) => '#' + t)
+            .join('  '),
+          w,
+        ),
+        x,
+        y + 4,
+      );
+      y += 50;
+    }
+    const top = y + 10;
+    const bottom = H - 50;
+    const key = n.path + '\u0000' + n.mtime;
+    if (key !== this.glanceFor) {
+      // the first heading usually repeats the title: leave it out
+      const blocks = parseBlocks(n.content, (target) => m.resolve(target) !== null).filter((b) => b.kind !== 'embed');
+      const body = blocks[0]?.kind === 'h1' ? blocks.slice(1) : blocks;
+      this.glanceLines = layout(ctx, body, w, GLANCE_SCALE);
+      this.glanceFor = key;
+    }
+    // whole lines only: what does not fit is read by pointing at the card
+    const fits = this.glanceLines.filter((l) => l.y + l.h <= bottom - top);
+    paintLines(ctx, fits, x, top, top, bottom, GLANCE_SCALE);
+    this.hit({ id: 'glance', x: 0, y: 0, w: W, h: H });
+  }
+
   protected paint(ctx: Ctx): void {
     this.mediaLoading = false;
     const m = this.model;
@@ -105,6 +160,10 @@ export class NoteCard extends Surface {
     if (!m) return;
     const tr = t();
     const n = m.view.note;
+    if (this.glance) {
+      this.paintGlance(ctx, m);
+      return;
+    }
 
     // header
     dot(ctx, PAD + 14, 78, 14, m.color);

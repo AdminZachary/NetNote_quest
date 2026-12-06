@@ -2082,6 +2082,14 @@ export class NetNoteApp {
     const now = performance.now();
     const carrying = this.panelDrag?.surface instanceof NoteCard ? this.panelDrag.surface : null;
     const lookAt = new Vector3(this.wall.origin.x, this.wall.origin.y + 0.05, this.wall.origin.z);
+    // a card hanging on the wall shows its large wall face; pulled forward or taken down, the whole card
+    for (const c of this.cards) {
+      const glance = this.onWall.has(c) && c !== carrying && this.zoomOf(c).z < 0.5;
+      if (c.glance !== glance) {
+        c.glance = glance;
+        c.invalidate();
+      }
+    }
     for (const [c, spot] of this.onWall) {
       if (c === carrying) continue;
       const pile = this.pileSlot(c);

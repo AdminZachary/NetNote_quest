@@ -772,6 +772,28 @@ async function wall(browser) {
   });
   check('cards hang on the thinking wall', s.wall.length === 2, JSON.stringify(s.wall));
   check('cards placed side by side form a group', s.groups.length === 1 && s.groups[0].length === 2);
+  // on the wall a card shows a large face (title and opening), and its buttons come back when you point at it
+  const face = await page.evaluate(async () => {
+    const { app } = window.netnote;
+    await new Promise((r) => setTimeout(r, 200));
+    const c = app.cards.find((x) => x.path === 'Sleep.md');
+    c.repaint();
+    const out = { glance: c.glance, buttons: !!c.regionCenter('wall'), png: c.canvas.toDataURL('image/png') };
+    const tag = app.tags[0];
+    tag.repaint();
+    out.tagPng = tag.canvas.toDataURL('image/png');
+    return out;
+  });
+  if (process.env.E2E_SHOTS) {
+    const fs = await import('node:fs');
+    fs.writeFileSync(process.env.E2E_SHOTS + '/wall-card.png', Buffer.from(face.png.split(',')[1], 'base64'));
+    fs.writeFileSync(process.env.E2E_SHOTS + '/wall-tag.png', Buffer.from(face.tagPng.split(',')[1], 'base64'));
+  }
+  check(
+    'on the wall a card shows its title and opening in large type (no buttons until you point at it)',
+    face.glance && !face.buttons,
+    JSON.stringify({ glance: face.glance, buttons: face.buttons }),
+  );
   const tag = await page.evaluate(() => {
     const t = window.netnote.app.tags[0];
     t.repaint();
