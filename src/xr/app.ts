@@ -4,8 +4,8 @@
  * Flow of a thinking session (the product's core loop):
  *   see    the graph lies in front of you, coloured by topic
  *   read   pinch a star: its card opens on the reading shelf
- *   link   pinch a star and drag it onto another: they connect, and you are asked *why*
- *   write  type (Quest keyboard / voice / Bluetooth keyboard) — the reason is saved in the note
+ *   link   pinch a star and drag it onto another: they connect at once
+ *   write  in the 2D page: the headset is for arranging your thoughts, typing happens in 2D
  *   ask    the thinking wall and the insight prompts suggest what to look at next
  */
 import {
@@ -39,10 +39,8 @@ import { relatedFor } from '../core/insights/engine';
 import { bounds, layoutGraph, type LayoutNode } from '../core/layout/force';
 import type { Library } from '../app/library';
 import { reasonText, t } from '../app/i18n';
-import { KbUpload } from '../app/kb-upload';
 import { GraphView } from './graph/graph-view';
 import { RoomManipulator } from './interaction/manipulate';
-import { TextInput } from './keyboard/text-input';
 import { Environment } from './room/environment';
 import {
   angleDiff,
@@ -58,11 +56,9 @@ import {
   type ShelfLayout,
 } from './room/placement';
 import { COLORS, ERGO } from './theme';
-import { Composer } from './ui/composer';
 import { Dock, type DockAction } from './ui/dock';
 import { Hint } from './ui/hint';
 import { NoteCard, type CardMedia } from './ui/note-card';
-import { SearchPanel } from './ui/search-panel';
 import { Surface, type XRPointerEvent } from './ui/surface';
 import { PalmUp, palmFacing, palmPose, type PalmPose } from './interaction/palm';
 import type { ClusterInfo } from '../core/insights/cluster';
@@ -120,9 +116,9 @@ import { beamView, focusPair, LensGesture, RING_JOINTS, ringFromJoints, spyglass
 import { LumenBeam } from './graph/beam';
 import { HiddenLinks, LensRim, MAX_PAIRS } from './graph/hidden-links';
 import { Label, type LabelStyle } from './graph/labels';
+import { laterKey, readLater, toggleLater, type LaterItem } from '../app/later';
 
 /** the zoom / spread readout between your hands */
-const KB_LOG_LABEL: LabelStyle = { px: 30, weight: 500, color: '#ffd166', pill: 'rgba(2,16,22,0.85)', maxWidth: 1400 };
 const PULL_LABEL: LabelStyle = { px: 44, weight: 600, color: '#5ff2ff', pill: 'rgba(2,16,22,0.72)', maxWidth: 600 };
 /** the reason under the lens: why the pair you look at probably belongs together */
 // the reason can name several shared links and words: it wraps (up to three lines) instead of being cut
@@ -130,7 +126,7 @@ const LENS_CAPTION: LabelStyle = { px: 44, weight: 600, color: '#FFE8B0', pill: 
 import { Companion } from './companion/companion';
 import { ToolsRow, type ToolAction } from './ui/tools';
 import { rotateAbout, turnSeconds, yawToFace } from './interaction/turn';
-import { countAt, nextTourStop, playbackStep, shortestPath, timeline, type Born } from '../core/explore/explore';
+import { countAt, nextTourStop, playbackStep, timeline, type Born } from '../core/explore/explore';
 import { KEYS, local } from '../storage/local';
 import { Onboarding, type TipKey, type TourStep } from './guide/onboarding';
 import { readPrefs, writePrefs } from '../app/prefs';
@@ -175,15 +171,6 @@ const CRUSH_STEP_MS = 70;
 /** a fist must be held this long on a stack before it takes hold (a flick's wind-up is shorter) */
 const GRAB_HOLD_MS = 300;
 
-type WriteMode =
-  | { kind: 'new' }
-  | { kind: 'append'; path: string }
-  | { kind: 'reason'; from: string; to: string }
-  | { kind: 'search' }
-  | { kind: 'answer'; paths: string[]; question: string }
-  | { kind: 'rename'; path: string }
-  | { kind: 'wallName' };
-
 interface WallZoom {
   z: number;
   hoverAt: number;
@@ -197,8 +184,6 @@ const tmp = new Vector3();
 export interface AppOptions {
   /** called when the user asks to leave the immersive session */
   onExit?: () => void;
-  /** called when the user asks to change what a note says (that is done in the 2D page) */
-  onEdit?: (path: string) => void;
 }
 
 const RAY_VERT = `
@@ -223,8 +208,6 @@ export class NetNoteApp {
   readonly env = new Environment();
   readonly dock = new Dock();
   readonly hint = new Hint();
-  readonly composer = new Composer();
-  readonly search = new SearchPanel();
   /** a picture or a PDF, on its own panel */
   /** the picture / PDF panel the next file opens in (the others stay where they were put, or in decks) */
   viewer = new FileViewer(ERGO.cardWidth);
@@ -232,7 +215,6 @@ export class NetNoteApp {
   /** pictures and PDFs from the library, loaded on first use */
   readonly media: Media;
   readonly cards: NoteCard[] = [];
-  readonly input: TextInput;
   readonly manip: RoomManipulator;
   readonly wallGeo = new WallGeometry(ERGO.cardWidth, ERGO.cardWidth * 1.25);
   readonly wall = new WallView(this.wallGeo);
@@ -268,12 +250,8 @@ export class NetNoteApp {
   private readonly lensCaption = new Label();
   /** the zoom / spread readout floating between your hands while you pull them apart */
   private readonly pullReadout = new Label();
-  /** ?kbdebug: the last few things the text field saw, floating over the panel you write in */
-  private readonly kbLog: { label: Label; text: string }[] = [];
   /** the web of notes is out (in the headset it starts put away, only the thinking wall is there) */
   graphShown = true;
-  /** ⌫ on the editor or writing panel held down: after a moment it keeps deleting */
-  private backHold = { since: 0, next: 0, repeated: false };
   /** two claps in a row (hands or controllers) */
   readonly clapper = new ClapCounter();
   /** recent distances between the hands, to tell a clap (for the tests) */
@@ -310,7 +288,6 @@ export class NetNoteApp {
   /** set while a pull opens a card: it starts at the hand instead of at the star */
   private pullFrom: Vector3 | null = null;
   /** path finder: waiting for the second note / the path found */
-  private pathPick: string | null = null;
   private path: string[] | null = null;
   /** a pair the companion is showing */
   private suggestPair: [string, string] | null = null;
@@ -320,6 +297,8 @@ export class NetNoteApp {
   private timeMachine: { list: Born[]; i: number; acc: number; perStep: number; interval: number; doneAt: number } | null = null;
   private insightTab: InsightTab = 'links';
   private dismissed = new Set<string>();
+  /** marked to write about later, in the 2D page (keys from laterKey) */
+  private later = new Set<string>();
   private rowsByKey = new Map<string, InsightRow>();
   private glide: { from: Vector3; to: Vector3; t0: number } | null = null;
   /** the graph turning a note round to face you (yaw about its centre, eased) */
@@ -365,7 +344,6 @@ export class NetNoteApp {
   private panelDrag: PanelDrag | null = null;
   private rubber: Line;
   private catcher: Mesh;
-  private writeMode: WriteMode | null = null;
   private pinned = new Set<string>();
   private moved = new Set<Panel>();
   /** cards stacked into decks (front first) */
@@ -385,7 +363,6 @@ export class NetNoteApp {
     {
       immersive: () => this.immersive,
       asleep: () => this.asleep,
-      writing: () => this.writing,
       toasting: () => this.toastTimer > 0,
     },
     (text, step, gesture) => this.hint.show(text, step, gesture),
@@ -415,31 +392,12 @@ export class NetNoteApp {
     readonly library: Library,
     private readonly opts: AppOptions = {},
   ) {
-    this.input = new TextInput({ document, session: () => world.session });
     this.media = new Media(
       (p) => library.attachmentUrl(p),
       () => {
         for (const c of this.cards) c.invalidate();
       },
     );
-    // typing (on any keyboard, including a surface keyboard on the desk): hands rest, nothing gets pressed
-    this.input.onTyped = () => (Surface.quietUntil = performance.now() + 500);
-    let detachedToast = 0;
-    this.input.onDetached = () => {
-      // once in a while, not on every key
-      if (performance.now() - detachedToast < 4000) return;
-      detachedToast = performance.now();
-      this.toast(t().kbDetached);
-    };
-    // the headset keyboard has taken back all it typed: its Backspace goes no further, ⌫ on the panel does
-    let bufferToast = 0;
-    this.input.onBufferEmptied = () => {
-      if (!this.world.session) return;
-      if (performance.now() - bufferToast > 20000) {
-        bufferToast = performance.now();
-        this.toast(t().kbBufferOut);
-      }
-    };
     // a fingertip press on a panel button: a soft click where you touched it (hands have no motor)
     Surface.onPress = (_s, kind, at) => {
       if (kind === 'touch') this.sound.play('select', at, null);
@@ -468,7 +426,7 @@ export class NetNoteApp {
     // only the floating menu bar answers a fingertip; every other panel is for the ray (they sit at
     // reading distance, out of reach, and touch there would only fight the ray)
     this.register(this.dock.mesh, true);
-    for (const s of [this.composer, this.search, this.insightsPanel]) this.register(s.mesh, false);
+    this.register(this.insightsPanel.mesh, false);
     this.register(this.viewer.mesh, false);
     this.bindPanelDrag(this.viewer);
     this.register(this.wallBar.mesh, false);
@@ -489,67 +447,6 @@ export class NetNoteApp {
     this.lensCaption.sprite.renderOrder = 5; // like the star names: a panel in front still covers it
     this.lensCaption.sprite.visible = false;
     scene.add(this.pullReadout.sprite);
-    if (/[?&]kbdebug\b/.test(location.search)) {
-      for (let i = 0; i < 6; i++) {
-        const label = new Label();
-        label.sprite.center.set(0.5, 0);
-        label.sprite.renderOrder = 12;
-        label.sprite.visible = false;
-        scene.add(label.sprite);
-        this.kbLog.push({ label, text: '' });
-      }
-      let n = 0;
-      // every line is also kept in this browser (the last 600), so it can be copied out afterwards
-      const saved = local.getJSON<string[]>(KEYS.kbLog, []);
-      saved.push(`--- ${new Date().toISOString()} ${navigator.userAgent}`);
-      // storage full or blocked: the panel still shows it
-      const save = (): void => local.setJSON(KEYS.kbLog, saved.slice(-600));
-      // and sent (what was typed hidden) to a relay, so it can be read without a cable
-      const upload = new KbUpload();
-      upload.start(saved.slice(-150));
-      this.input.onDebug = (line) => {
-        const t = `${++n} ${(performance.now() / 1000).toFixed(2)}s ${line}`;
-        console.log('[kb]', t);
-        upload.push(t);
-        for (let i = this.kbLog.length - 1; i > 0; i--) this.kbLog[i]!.text = this.kbLog[i - 1]!.text;
-        if (this.kbLog[0]) this.kbLog[0].text = t;
-        saved.push(t);
-        save();
-      };
-      world.visibilityState.subscribe((v) => this.input.debugNote(`session ${v}`));
-      // outside the headset: a button to copy the whole log
-      const btn = document.createElement('button');
-      btn.textContent = '复制键盘日志';
-      btn.dataset.testid = 'kblog-copy';
-      Object.assign(btn.style, {
-        position: 'fixed',
-        right: '12px',
-        bottom: '12px',
-        zIndex: '2147483646',
-        padding: '14px 20px',
-        font: '600 18px system-ui, sans-serif',
-        color: '#021016',
-        background: '#ffd166',
-        border: '0',
-        borderRadius: '10px',
-      });
-      btn.onclick = async () => {
-        const text = saved.slice(-600).join('\n');
-        try {
-          await navigator.clipboard.writeText(text);
-          btn.textContent = `已复制 ${saved.length} 行，粘贴给 Claude 即可`;
-        } catch {
-          // no clipboard: show it selected, ready to copy by hand
-          const ta = document.createElement('textarea');
-          ta.value = text;
-          Object.assign(ta.style, { position: 'fixed', inset: '10%', zIndex: '2147483647', font: '12px monospace' });
-          document.body.appendChild(ta);
-          ta.select();
-          btn.textContent = '请全选并复制上面的文字';
-        }
-      };
-      document.body.appendChild(btn);
-    }
     this.pullReadout.sprite.center.set(0.5, 0);
     this.pullReadout.sprite.renderOrder = 6;
     this.pullReadout.sprite.visible = false;
@@ -576,7 +473,6 @@ export class NetNoteApp {
               return { a, b, aName: name(a), bName: name(b), why: r.sub };
             }),
         questions: () => this.questionRows.map((r) => r.title),
-        writing: () => this.writing || this.search.mesh.visible,
         busy: () => !!this.touring || !!this.timeMachine || (this.immersive && (this.asleep || !this.tourComplete)),
       },
       performance.now(),
@@ -589,8 +485,6 @@ export class NetNoteApp {
     const wake = (): void => this.brain.active(performance.now());
     for (const ev of ['pointerdown', 'keydown', 'wheel']) window.addEventListener(ev, wake, { passive: true });
     window.addEventListener('pointerdown', () => this.sound.unlock(), { passive: true });
-    this.composer.mesh.visible = false;
-    this.search.mesh.visible = false;
     this.viewer.mesh.visible = false;
     this.viewer.onAction = (id, _data, s) => this.onViewer(id, s as FileViewer);
     this.hint.mesh.visible = false;
@@ -599,9 +493,6 @@ export class NetNoteApp {
     this.bindGraph();
     this.bindCatcher();
     this.dock.onAction = (id) => this.onDock(id as DockAction);
-    this.composer.onAction = (id) => this.onComposer(id);
-    this.search.onAction = (id, data) => this.onSearch(id, data);
-    this.search.colorOf = (p) => this.graph.colorOf(p);
 
     library.on('changed', () => this.refresh(false));
     library.on('insights', () => this.refresh(false));
@@ -613,6 +504,12 @@ export class NetNoteApp {
         .then((d) => {
           this.dismissed = new Set(Array.isArray(d) ? d : []);
           this.renderInsights();
+        })
+        .catch(() => undefined);
+      void readLater(this.library)
+        .then((list) => {
+          this.later = new Set(list.map(laterKey));
+          for (const c of this.cards) if (c.path) this.showCard(c.path, c);
         })
         .catch(() => undefined);
     });
@@ -707,7 +604,6 @@ export class NetNoteApp {
   // ---------- session ----------
 
   private onEnterSession(): void {
-    this.input.end();
     // the headset starts asleep, dark: two claps wake everything up and bring your notes out
     // (?graph in the address starts awake with them out, e.g. for tests and demos). Only the first
     // time in after the app (or the page) was opened: coming back in later, everything is already out.
@@ -751,8 +647,6 @@ export class NetNoteApp {
     this.pull = null;
     this.room = { mixed: false, table: null, wall: null, searchUntil: 0, nextLook: 0 };
     this.wall.setRadius(WALL_R);
-    this.input.end();
-    this.closeComposer();
     this.manip.cancel();
     this.env.visible = true;
     this.graph.setPassthrough(false);
@@ -828,28 +722,13 @@ export class NetNoteApp {
       for (const c of this.cards) if (c.mediaLoading && c.mesh.visible) c.invalidate();
       for (const v of this.viewers) if (v.loading && v.mesh.visible) v.invalidate();
     }
-    for (const s of [
-      this.dock,
-      this.tools,
-      this.composer,
-      this.search,
-      this.insightsPanel,
-      this.wallBar,
-      ...this.viewers,
-      ...this.cards,
-      ...this.tags,
-      ...this.pileChips,
-    ]) {
+    for (const s of [this.dock, this.tools, this.insightsPanel, this.wallBar, ...this.viewers, ...this.cards, ...this.tags, ...this.pileChips]) {
       s.update();
       s.tickGlass(dt, reduced);
     }
     this.focusCards();
     this.hint.update();
     this.hint.tick(dt);
-    this.input.poll();
-    this.updateBackHold();
-    this.updateKbLog();
-    if (this.composer.mesh.visible) this.composer.tick(dt);
     for (const c of this.cards) c.glide(dt);
     this.insightsPanel.glide(dt);
     this.updateLens(dt, eye, quat, reduced);
@@ -936,7 +815,7 @@ export class NetNoteApp {
     on('pointerleave', () => this.graph.setHovered(null));
     on('pointerdown', (e) => {
       const id = idOf(e);
-      if (!id || Surface.quiet(e)) return;
+      if (!id) return;
       e.stopPropagation();
       this.stopAutoTour();
       this.turn = null; // a star you grab stays where it is
@@ -1035,7 +914,6 @@ export class NetNoteApp {
     let still = false;
     on('pointerdown', (e) => {
       still = true;
-      if (Surface.quiet(e)) return;
       this.stopAutoTour();
       this.catcher.setPointerCapture(e.pointerId);
       if (isScreenPointer(e)) {
@@ -1102,17 +980,7 @@ export class NetNoteApp {
     if (!opts.auto) {
       this.stopAutoTour();
       this.stopTimeMachine();
-      if (this.pathPick) {
-        const from = this.pathPick;
-        this.pathPick = null;
-        this.hint.show('');
-        for (const c of this.cards)
-          if (c.pathPicking) {
-            c.pathPicking = false;
-            c.invalidate();
-          }
-        if (from !== path) this.findPath(from, path);
-      } else if (this.path && !this.path.includes(path)) {
+      if (this.path && !this.path.includes(path)) {
         this.path = null;
         this.graph.setHighlight([]);
       }
@@ -1131,7 +999,7 @@ export class NetNoteApp {
     if (!vault.notes.has(path)) {
       // a ghost: offer to write the missing note
       const node = this.graph.nodes[this.graph.index.get(path) ?? -1];
-      if (node?.ghost) this.openComposer({ kind: 'new' }, node.name);
+      if (node?.ghost) void this.markLater({ title: node.name });
       return;
     }
     this.graph.setSelected(path);
@@ -1347,6 +1215,7 @@ export class NetNoteApp {
       resolve: (target) => vault.resolve(target, path),
       pinned: this.pinned.has(path),
       onWall: this.onWall.has(c),
+      later: this.later.has(laterKey({ path, title: '' })),
       media: this.cardMedia(path),
     });
     c.mesh.visible = true;
@@ -1484,7 +1353,7 @@ export class NetNoteApp {
     if (this.fronted?.card === card && performance.now() - this.fronted.at < 350) return;
     // a folded pile on the wall only spreads out; the pinch that spread or folded it presses nothing
     if (this.pileFolded(card) || (this.wallPiles.of(card) && performance.now() - this.pileTapAt < 350)) return;
-    if (id !== 'path') this.stopAutoTour();
+    this.stopAutoTour();
     switch (id) {
       case 'close':
         this.closeCard(card);
@@ -1493,48 +1362,8 @@ export class NetNoteApp {
         // closed with the button: a flick does that from anywhere
         this.offerTip('flick');
         break;
-      case 'path':
-        if (this.pathPick === path) {
-          this.pathPick = null;
-          this.hint.show('');
-        } else {
-          this.pathPick = path;
-          this.toastTimer = 0;
-          this.hint.show(t().pathPick);
-        }
-        card.pathPicking = this.pathPick === path;
-        card.invalidate();
-        break;
-      case 'pin':
-        this.sound.play('pin', card.mesh.position, this.world.session);
-        if (this.pinned.has(path)) this.pinned.delete(path);
-        else this.pinned.add(path);
-        this.showCard(path, card);
-        break;
-      case 'append':
-        // more for the note, written fresh (the headset keyboard does that well)
-        this.openComposer({ kind: 'append', path }, '');
-        break;
-      case 'edit':
-        this.editIn2D(path);
-        break;
-      case 'rename':
-        this.openComposer({ kind: 'rename', path }, this.library.vault?.notes.get(path)?.name ?? '');
-        break;
-      case 'delete':
-        if (!card.confirmDelete) {
-          card.confirmDelete = true;
-          card.invalidate();
-          break;
-        }
-        void this.library
-          .deleteNote(path)
-          .then(() => {
-            for (const c of this.cards.filter((x) => x.path === path)) this.closeCard(c);
-            this.layoutCards(false);
-            this.toast(t().deleted);
-          })
-          .catch((e: unknown) => this.toast(e instanceof Error ? e.message : String(e)));
+      case 'later':
+        void this.markLater({ path, title: this.library.vault?.notes.get(path)?.name ?? path });
         break;
       case 'wall':
         if (this.onWall.has(card)) this.takeDown(card);
@@ -1555,7 +1384,7 @@ export class NetNoteApp {
         }
         const target = data ? this.library.vault?.resolve(data, path) : null;
         if (target) this.select(target);
-        else if (data) this.openComposer({ kind: 'new' }, data);
+        else if (data) void this.markLater({ title: data });
         break;
       }
       case 'accept':
@@ -1704,252 +1533,50 @@ export class NetNoteApp {
     }
   }
 
-  // ---------- writing ----------
-
-  private openComposer(mode: WriteMode, initial = ''): void {
-    const vault = this.library.vault;
-    if (!vault) return;
-    this.writeMode = mode;
-    const tr = t();
-    let title = tr.newNoteTitle;
-    let context = '';
-    let placeholder = '';
-    let skippable = false;
-    let accent: string = COLORS.accent;
-    if (mode.kind === 'append') {
-      title = tr.addToNote;
-      context = vault.notes.get(mode.path)?.name ?? '';
-      accent = this.graph.colorOf(mode.path);
-    } else if (mode.kind === 'reason') {
-      title = tr.whyLinked;
-      context = `${vault.notes.get(mode.from)?.name ?? mode.from}  ↔  ${vault.notes.get(mode.to)?.name ?? mode.to}`;
-      placeholder = tr.reasonPlaceholder;
-      skippable = true;
-      accent = COLORS.gold;
-    } else if (mode.kind === 'rename') {
-      title = tr.renameTitle;
-      context = vault.notes.get(mode.path)?.name ?? '';
-      accent = this.graph.colorOf(mode.path);
-    } else if (mode.kind === 'wallName') {
-      title = tr.wallRenameTitle;
-      context = this.walls[this.wallIdx]?.name ?? '';
-      accent = COLORS.gold;
-    } else if (mode.kind === 'answer') {
-      title = tr.answerTitle;
-      context = mode.question;
-      accent = COLORS.gold;
-    }
-    const render = (): void =>
-      this.composer.set({
-        title,
-        context,
-        placeholder,
-        text: this.input.text,
-        caret: this.input.caret,
-        keyboardOpen: this.input.typing,
-        skippable,
-        accent,
-        hint: this.immersive && this.input.typing ? tr.keyboardReturnHint : tr.keyboardHint,
-      });
-    this.input.begin(initial, render, { multiline: mode.kind !== 'reason' && mode.kind !== 'rename' && mode.kind !== 'wallName' });
-    this.input.onSubmit = () => void this.saveComposer();
-    this.input.onCancel = () => this.cancelComposer();
-    render();
-    // the writing card sits low and close, where the keyboard will appear just beneath it
-    // (the menu steps aside meanwhile, so nothing sits between the card and the keyboard)
-    const p = shelfPoint(this.home, 0, -0.1, 0.62);
-    this.composer.mesh.position.copy(p);
-    faceTowards(this.composer.mesh, this.home.position);
-    this.composer.mesh.visible = true;
-    this.dock.mesh.visible = false;
-    if (!this.immersive) this.input.showKeyboard(); // desktop: type straight away
-  }
-
-  /** ?kbdebug: stack the field's log above the panel you write in. */
-  private updateKbLog(): void {
-    if (!this.kbLog.length) return;
-    const panel = this.composer.mesh.visible ? this.composer : this.search.mesh.visible ? this.search : null;
-    const eye = this.headPose().pos;
-    this.kbLog.forEach((l, i) => {
-      l.label.sprite.visible = !!panel && !!l.text;
-      if (!panel || !l.text) return;
-      l.label.set(l.text, KB_LOG_LABEL);
-      const p = panel.mesh.position.clone().add(new Vector3(0, panel.heightM / 2 + 0.02 + i * 0.022, 0));
-      l.label.sprite.position.copy(p);
-      l.label.setHeight(Math.max(0.3, p.distanceTo(eye)) * Math.tan((1.1 * Math.PI) / 180), 1);
-      l.label.opacity = 1 - i * 0.12;
-    });
-  }
+  // ---------- writing (in the 2D page) ----------
 
   /** Is the outline drawn around tracked hands? (Not in mixed reality: you see your real hands.) */
   get handOutline(): boolean {
     return outlineMaterial.visible;
   }
 
-  get writing(): boolean {
-    return this.composer.mesh.visible;
-  }
-
-  /** Holding ⌫ on the writing panel: one character, then after 0.45 s a steady run. */
-  private updateBackHold(): void {
-    const held = this.composer.mesh.visible && this.composer.pressedId === 'delete';
-    const now = performance.now();
-    const h = this.backHold;
-    if (!held) {
-      // the click that ends a run must not delete one more (it is read on the same let-go)
-      if (h.since && h.repeated) setTimeout(() => (this.backHold.repeated = false), 0);
-      h.since = 0;
-      return;
-    }
-    if (!h.since) {
-      h.since = now;
-      h.next = now + 450;
-      h.repeated = false;
-      return;
-    }
-    if (now >= h.next) {
-      this.input.backspace();
-      h.repeated = true;
-      h.next = now + 75;
-    }
-  }
-
-  /** A pinch on the text: put the cursor where it landed, and bring up the keyboard. */
-  private placeCaret(at: number | null): void {
-    if (at !== null) this.input.setCaret(at);
-    this.input.showKeyboard();
-  }
-
   /**
-   * Changing what a note already says happens in the 2D page (the headset's keyboard cannot take the
-   * text that is there, so in here you could only add to it): leave the room and open it there, ready
-   * to write. New notes, notes on links and links themselves are still written in here.
+   * The headset is for arranging your thoughts, and nothing in it asks you to type: a note to write
+   * about (or one not written yet) is marked here and waits at the top of the 2D page's list.
    */
-  editIn2D(path: string): void {
-    this.input.end();
-    this.closeComposer();
-    this.sound.play('select', this.home.position, null);
-    if (this.immersive) this.world.exitXR();
-    this.opts.onEdit?.(path);
-  }
-
-  private onComposer(id: string): void {
-    if (id === 'type') this.placeCaret(this.composer.caretAtPoint(this.composer.lastPoint));
-    else if (id === 'delete') {
-      if (!this.backHold.repeated) this.input.backspace();
-    } else if (id === 'word') this.input.deleteWord();
-    else if (id === 'save') void this.saveComposer();
-    else if (id === 'cancel') {
-      if (this.writeMode?.kind === 'reason') void this.saveComposer(true);
-      else this.cancelComposer();
-    } else if (id === 'close') {
-      const unlinked = this.writeMode?.kind === 'reason';
-      this.cancelComposer();
-      if (unlinked) this.toast(t().linkDropped);
-    }
-  }
-
-  private cancelComposer(): void {
-    this.input.end();
-    this.closeComposer();
-  }
-
-  private closeComposer(): void {
-    this.composer.mesh.visible = false;
-    this.dock.mesh.visible = !this.dockHidden;
-    this.writeMode = null;
-  }
-
-  private saving = false;
-
-  private async saveComposer(skipText = false): Promise<void> {
-    if (this.saving) return;
-    // the headset keyboard may still hold what was typed: let it hand the text over first
-    this.saving = true;
+  private async markLater(item: Omit<LaterItem, 'at'>): Promise<void> {
     try {
-      await this.input.flush();
-    } finally {
-      this.saving = false;
-    }
-    const mode = this.writeMode;
-    const text = this.input.end().trim();
-    this.closeComposer();
-    if (!mode) return;
-    const lib = this.library;
-    try {
-      if (mode.kind === 'new') {
-        if (!text) return;
-        const [first, ...rest] = text.split('\n');
-        const title = (first ?? '').replace(/^#+\s*/, '').slice(0, 80) || t().newNoteTitle;
-        const body = rest.join('\n').trim();
-        const path = await lib.createNote(title, 'Inbox', `# ${title}\n\n${body}\n`);
-        this.toast(t().saved);
-        this.brain.created(performance.now());
-        this.select(path);
-      } else if (mode.kind === 'append') {
-        if (!text) return;
-        const note = lib.vault?.notes.get(mode.path);
-        if (!note) return;
-        await lib.saveNote(mode.path, note.raw.replace(/\s+$/, '') + '\n\n' + text + '\n');
-        this.toast(t().saved);
-        this.brain.saved(performance.now());
-        this.showCard(mode.path);
-      } else if (mode.kind === 'rename') {
-        if (!text) return;
-        const changed = await lib.rename(mode.path, text);
-        const now = changed[0]; // the note's new path comes first, then the notes whose links were updated
-        this.toast(t().renamed(changed.length));
-        if (!now) return;
-        // the same cards (on the shelf or on the wall) now show the renamed note
-        for (const c of this.cards.filter((x) => x.path === mode.path)) {
-          if (this.pinned.delete(mode.path)) this.pinned.add(now);
-          this.showCard(now, c);
-        }
-        this.graph.setSelected(now);
-        // the walls that are not open keep the note under its new name too
-        for (const w of this.walls) for (const c of w.cards) if (c.path === mode.path) c.path = now;
-        this.wallChanged();
-      } else if (mode.kind === 'wallName') {
-        const w = this.walls[this.wallIdx];
-        if (!text || !w) return;
-        w.name = text.slice(0, 40);
-        this.wallChanged();
-      } else if (mode.kind === 'answer') {
-        if (!text) return;
-        const vault = lib.vault;
-        if (!vault) return;
-        const [first, ...rest] = text.split('\n');
-        const title = (first ?? '').replace(/^#+\s*/, '').slice(0, 80) || t().answerTitle;
-        const probe = `Inbox/${title}.md`;
-        const sources = mode.paths.map((p) => `[[${vault.linkText(probe, p)}]]`).join(' · ');
-        const body = [rest.join('\n').trim(), mode.question ? `> ${mode.question}` : '', `${t().sources}: ${sources}`].filter(Boolean).join('\n\n');
-        const path = await lib.createNote(title, 'Inbox', `# ${title}\n\n${body}\n`);
-        this.toast(t().saved);
-        this.addToGroup(path, mode.paths);
-      } else if (mode.kind === 'reason') {
-        const written = await lib.link(mode.from, mode.to, skipText ? '' : text);
-        this.toast(t().linked);
-        this.brain.linked(performance.now());
-        this.sound.play('link', this.graph.worldPos(mode.to) ?? this.home.position, this.world.session);
-        this.tourDone('connect');
-        this.offerTip('insights');
-        this.select(written);
-      }
+      const on = await toggleLater(this.library, item);
+      const key = laterKey(item);
+      if (on) this.later.add(key);
+      else this.later.delete(key);
+      this.sound.play('pin', this.home.position, this.world.session);
+      this.toast(on ? t().laterMarked(item.title) : t().laterUnmarked);
+      for (const c of this.cards) if (c.path) this.showCard(c.path, c);
     } catch (err) {
       this.toast(err instanceof Error ? err.message : String(err));
     }
   }
 
-  /** A new connection: ask why (one line, optional), then write it into the note. */
-  private beginConnection(from: string, to: string): Promise<void> {
+  /** A new connection: made at once (why they belong together can be written later, in the 2D page). */
+  private async beginConnection(from: string, to: string): Promise<void> {
     const vault = this.library.vault;
     if (!vault?.notes.has(from) || (!vault.notes.has(to) && !vault.attachments.has(to))) {
       this.toast(t().noLinks);
-      return Promise.resolve();
+      return;
     }
     this.graph.setHighlight([from, to]);
-    this.openComposer({ kind: 'reason', from, to });
-    return Promise.resolve();
+    try {
+      const written = await this.library.link(from, to, '');
+      this.toast(t().linked);
+      this.brain.linked(performance.now());
+      this.sound.play('link', this.graph.worldPos(to) ?? this.home.position, this.world.session);
+      this.tourDone('connect');
+      this.offerTip('insights');
+      this.select(written);
+    } catch (err) {
+      this.toast(err instanceof Error ? err.message : String(err));
+    }
   }
 
   // ---------- the thinking wall ----------
@@ -2487,7 +2114,6 @@ export class NetNoteApp {
         const created = new WallTag();
         created.onAction = (id, data) => {
           if (id === 'add' && data) this.addToGroup(data, created.paths);
-          if (id === 'answer') this.openComposer({ kind: 'answer', paths: created.paths, question: created.question });
         };
         this.register(created.mesh, false);
         this.tags.push(created);
@@ -2628,7 +2254,6 @@ export class NetNoteApp {
     if (id === 'prev') this.openWall(this.wallIdx - 1);
     else if (id === 'next') this.openWall(this.wallIdx + 1);
     else if (id === 'new') this.newWall();
-    else if (id === 'rename') this.openComposer({ kind: 'wallName' }, this.walls[this.wallIdx]?.name ?? '');
     else if (id === 'delete') {
       if (!this.wallBarConfirm) {
         this.wallBarConfirm = true;
@@ -2655,7 +2280,7 @@ export class NetNoteApp {
     const looking = this.immersive && wz < -12 && wz > WALL_AZ[0] - 30;
     bar.target = looking || performance.now() < this.wallBarUntil || !!this.panelDrag || !!this.wallDrag ? 1 : 0;
     bar.opacity += (bar.target - bar.opacity) * Math.min(1, dt * 6);
-    bar.mesh.visible = bar.opacity > 0.03 && !this.writing;
+    bar.mesh.visible = bar.opacity > 0.03;
     if (!bar.mesh.visible) return;
     const w = this.walls[this.wallIdx];
     bar.set({ name: w?.name ?? '', index: this.wallIdx, count: this.walls.length, cards: this.onWall.size, confirmDelete: this.wallBarConfirm });
@@ -2741,7 +2366,7 @@ export class NetNoteApp {
         this.moveWallTo(o.addScaledVector(dirOf(e), d.distance));
       }
     }
-    h.target = this.immersive && !this.writing && (this.onWall.size > 0 || !!this.panelDrag || !!d) ? this.wallBar.target : 0;
+    h.target = this.immersive && (this.onWall.size > 0 || !!this.panelDrag || !!d) ? this.wallBar.target : 0;
     h.update(dt);
     const pose = this.wallGeo.pose(this.wall.origin, this.wall.yaw, HANDLE_SPOT);
     h.group.position.set(pose.x, pose.y, pose.z);
@@ -2820,7 +2445,7 @@ export class NetNoteApp {
       this.graph.root.position.lerpVectors(this.glide.from, this.glide.to, e);
       if (k >= 1) this.glide = null;
     }
-    this.territories.target = this.writing ? 0.3 : 1;
+    this.territories.target = 1;
     this.territories.maxElevationDeg = this.immersive ? 18 : 9;
     this.territories.update(dt, eye);
     const palm = this.immersive ? this.leftPalm() : null;
@@ -2867,7 +2492,7 @@ export class NetNoteApp {
   setDockHidden(hidden: boolean): void {
     if (hidden === this.dockHidden) return;
     this.dockHidden = hidden;
-    if (!this.writing) this.dock.mesh.visible = !hidden;
+    this.dock.mesh.visible = !hidden;
     if (hidden) {
       this.tools.mesh.visible = false;
       this.dock.setActive('more', false);
@@ -3369,12 +2994,11 @@ export class NetNoteApp {
 
   /**
    * The panel a flick from `from` along `dir` is aimed at, if any: a note card (not one on the wall),
-   * Find or the insights. The editor and the writing panel are not (what you typed would be lost).
+   * a picture or PDF, or the insights.
    */
   private flickTarget(from: Vector3, dir: Vector3): { surface: Surface; close: () => void; hit: Vector3 } | null {
     const list: { surface: Surface; close: () => void }[] = [];
     for (const c of this.cards) if (!this.onWall.has(c)) list.push({ surface: c, close: () => this.closeCard(c) });
-    list.push({ surface: this.search, close: () => this.onSearch('close', undefined) });
     for (const v of this.viewers) list.push({ surface: v, close: () => this.closeViewer(v) });
     list.push({ surface: this.insightsPanel, close: () => this.closeInsights() });
     const d = dir.clone().normalize();
@@ -3439,7 +3063,7 @@ export class NetNoteApp {
     // gone at once (so a closing card does not also stream back into its star)
     s.mesh.visible = false;
     target.close();
-    return s === this.search ? 'search' : s === this.insightsPanel ? 'insights' : ((s as NoteCard).path ?? 'card');
+    return s === this.insightsPanel ? 'insights' : ((s as NoteCard).path ?? 'card');
   }
 
   /**
@@ -3483,7 +3107,7 @@ export class NetNoteApp {
   private updatePull(eye: Vector3): void {
     const { left: l, right: r } = this.fists;
     const both = this.immersive && this.graphShown && l.on && r.on;
-    if (!both || this.grab || this.connect || this.panelDrag || this.manip.active || this.lens.active || this.writing) {
+    if (!both || this.grab || this.connect || this.panelDrag || this.manip.active || this.lens.active) {
       if (this.pull) {
         this.pull = null;
         this.sound.play('release', l.at.clone().lerp(r.at, 0.5), null);
@@ -3730,7 +3354,6 @@ export class NetNoteApp {
 
   private openInsights(): void {
     this.tipKnown('insights');
-    this.onSearch('close', undefined);
     this.renderInsights();
     const p = shelfPoint(this.home, -this.shelf.activeAz, -this.shelf.drop + 0.02, this.immersive ? 1.0 : this.shelf.radius);
     this.insightsPanel.mesh.position.copy(p);
@@ -3765,7 +3388,11 @@ export class NetNoteApp {
     this.rowsByKey.clear();
     let rows: InsightRow[] = [];
     for (const tab of INSIGHT_TABS) {
-      const r = insightRows(ins, tab, ctx);
+      // nothing is typed in the headset: "write" here only marks the idea for the 2D page
+      const r = insightRows(ins, tab, ctx).map((row) => ({
+        ...row,
+        actions: row.actions.map((a) => (a.id === 'write' ? { ...a, label: t().later } : a)),
+      }));
       counts[tab] = r.length;
       for (const row of r) this.rowsByKey.set(row.key, row);
       if (tab === this.insightTab) rows = r;
@@ -3797,7 +3424,7 @@ export class NetNoteApp {
         if (row.pair) void this.beginConnection(row.pair[0], row.pair[1]);
         break;
       case 'write':
-        if (row.draft) this.openComposer({ kind: 'new' }, row.draft.title + (row.draft.body ? '\n' + row.draft.body : ''));
+        if (row.draft) void this.markLater({ title: row.draft.title, body: row.draft.body });
         break;
       case 'dismiss':
         if (row.pair) {
@@ -3810,7 +3437,7 @@ export class NetNoteApp {
     }
   }
 
-  // ---------- dock & search ----------
+  // ---------- dock ----------
 
   private onDock(a: DockAction): void {
     this.tourDone('menu');
@@ -3820,12 +3447,6 @@ export class NetNoteApp {
         this.tools.mesh.visible = !this.tools.mesh.visible;
         this.dock.setActive('more', this.tools.mesh.visible);
         break;
-      case 'new':
-        this.openComposer({ kind: 'new' });
-        break;
-      case 'search':
-        this.openSearch();
-        break;
       case 'recenter':
         this.recenter();
         break;
@@ -3833,59 +3454,12 @@ export class NetNoteApp {
         if (this.insightsPanel.mesh.visible) this.closeInsights();
         else this.openInsights();
         break;
-      case 'wall': {
-        // put the card you are reading on the wall (or just show where the wall is)
-        const active = this.cards.find((c) => !this.pinned.has(c.path ?? '') && !this.onWall.has(c));
-        if (active) this.putOnWall(active);
-        this.wallBarUntil = performance.now() + 5000; // show which wall is open, and how to switch
-        if (!active || this.walls.length < 2) this.toast(t().wallHint);
-        break;
-      }
       case 'exit':
-        this.input.end();
         if (this.immersive) this.world.exitXR();
         this.opts.onExit?.();
         break;
       default:
         this.toast(a);
-    }
-  }
-
-  private openSearch(): void {
-    const vault = this.library.vault;
-    if (!vault) return;
-    if (this.insightsPanel.mesh.visible) this.closeInsights();
-    const render = (): void => {
-      const q = this.input.text;
-      const results = vault.search(q, 7);
-      this.search.set(q, results, this.input.typing);
-      this.graph.setHighlight(results.map((r) => r.path));
-    };
-    this.writeMode = { kind: 'search' };
-    this.input.begin('', render, { multiline: false });
-    this.input.onSubmit = () => {
-      const first = this.search.results[0];
-      if (first) this.onSearch('result', first.path);
-    };
-    this.input.onCancel = () => this.onSearch('close', undefined);
-    render();
-    const p = shelfPoint(this.home, -this.shelf.activeAz, -this.shelf.drop, 0.9);
-    this.search.mesh.position.copy(p);
-    faceTowards(this.search.mesh, this.home.position);
-    this.search.mesh.visible = true;
-    this.dock.setActive('search', true);
-    if (!this.immersive) this.input.showKeyboard();
-  }
-
-  private onSearch(id: string, data: string | undefined): void {
-    if (id === 'type') this.input.showKeyboard();
-    else if (id === 'close' || id === 'result') {
-      this.input.end();
-      this.search.mesh.visible = false;
-      this.dock.setActive('search', false);
-      this.graph.setHighlight([]);
-      this.writeMode = null;
-      if (id === 'result' && data) this.select(data);
     }
   }
 
@@ -4161,12 +3735,10 @@ export class NetNoteApp {
     const shelf = this.cards.filter((c) => c.mesh.visible && !this.onWall.has(c));
     const anyPointed = shelf.some((c) => c.pointed);
     const lead = anyPointed ? null : (shelf.find((c) => c.path === this.graph.selected) ?? shelf[0]);
-    // while you write, the cards step right back so the writing panel in front reads cleanly
-    const writing = this.writing;
     for (const c of shelf) {
-      const front = !writing && (shelf.length < 2 || c.pointed || c === lead);
-      c.baseFocus = writing ? 0.04 : front ? 0.6 : 0.12;
-      const k = writing ? 0.22 : front ? 1 : 0.78;
+      const front = shelf.length < 2 || c.pointed || c === lead;
+      c.baseFocus = front ? 0.6 : 0.12;
+      const k = front ? 1 : 0.78;
       c.mesh.material.color.setScalar(c.mesh.material.color.r + (k - c.mesh.material.color.r) * 0.2);
     }
   }
@@ -4202,7 +3774,7 @@ export class NetNoteApp {
   /** A thread from each shelf card's left edge to its star. */
   private updateTethers(): void {
     const specs: TetherSpec[] = [];
-    const dim = this.writing ? 0.35 : 1;
+    const dim = 1;
     for (const c of this.cards) {
       if (!this.graphShown) break; // the web is put away: no threads to it
       if (!c.path || !c.mesh.visible || this.onWall.has(c) || !this.graph.isBorn(c.path)) continue;
@@ -4218,22 +3790,7 @@ export class NetNoteApp {
     this.tethers.set(specs);
   }
 
-  // ---------- exploring: path finder, tour, time machine ----------
-
-  private findPath(from: string, to: string): void {
-    const p = shortestPath(from, to, this.graphNeighbours());
-    if (!p) {
-      this.path = null;
-      this.toast(t().pathNone);
-      this.sound.play('error', this.graph.worldPos(to) ?? this.home.position, this.world.session);
-      return;
-    }
-    this.path = p;
-    this.graph.setHighlight(p);
-    this.toast(t().pathFound(p.length - 1));
-    this.brain.path(p.length - 1, performance.now());
-    this.sound.play('link', this.graph.worldPos(to) ?? this.home.position, this.world.session);
-  }
+  // ---------- exploring: tour, time machine ----------
 
   private graphNeighbours(): Map<string, Set<string>> {
     return new Map(this.graph.nodes.map((n) => [n.id, this.graph.neighboursOf(n.id)]));
@@ -4292,7 +3849,7 @@ export class NetNoteApp {
   private updateExplore(dt: number): void {
     const now = performance.now();
     const tour = this.touring;
-    if (tour && now > tour.next && !this.writing) {
+    if (tour && now > tour.next) {
       const vault = this.library.vault;
       const cur = this.graph.selected;
       if (cur) tour.visited.push(cur);
@@ -4379,8 +3936,8 @@ export class NetNoteApp {
     const now = performance.now();
     this.brain.tick(now);
     for (const a of this.brain.acts.splice(0)) this.companion.play(a);
-    // fades away while you write, search or read the insights: it never covers what you work on
-    const busyPanel = this.writing || this.search.mesh.visible || this.insightsPanel.mesh.visible;
+    // fades away while you read the insights: it never covers what you work on
+    const busyPanel = this.insightsPanel.mesh.visible;
     this.companion.shown = this.brain.enabled && !busyPanel ? 1 : 0;
     // Out of your way, always: it lives low in the edge of your view, on the left, nearer than anything
     // you read (it never hides text, its depth never fights a panel's), clear of the graph, the
@@ -4444,7 +4001,7 @@ export class NetNoteApp {
 
   /** Repaint every panel after the language changed. */
   relabel(): void {
-    for (const s of [this.dock, this.tools, this.composer, this.search, ...this.cards]) s.invalidate();
+    for (const s of [this.dock, this.tools, ...this.cards]) s.invalidate();
     for (const c of this.cards) if (c.path) this.showCard(c.path, c);
     this.nextTourHint();
   }
@@ -4460,11 +4017,8 @@ export class NetNoteApp {
     wall: (string | null)[];
     groups: string[][];
     selected: string | null;
-    composer: boolean;
-    search: boolean;
     insights: boolean;
     path: string[] | null;
-    pathPick: string | null;
     touring: boolean;
     timeMachine: { shown: number; total: number } | null;
     tools: boolean;
@@ -4479,11 +4033,8 @@ export class NetNoteApp {
       wall: [...this.onWall.keys()].map((c) => c.path),
       groups: this.tags.map((x) => x.paths),
       selected: this.graph.selected,
-      composer: this.writing,
-      search: this.search.mesh.visible,
       insights: this.insightsPanel.mesh.visible,
       path: this.path,
-      pathPick: this.pathPick,
       touring: !!this.touring,
       timeMachine: this.timeMachine ? { shown: this.timeMachine.i, total: this.timeMachine.list.length } : null,
       tools: this.tools.mesh.visible,

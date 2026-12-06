@@ -31,9 +31,9 @@ describe('the headset mode', () => {
 
 describe('the handoff between the windows', () => {
   it('is taken once', () => {
-    leaveHandoff({ edit: 'Sleep.md', at: 5 });
+    leaveHandoff({ open: 'Sleep.md', at: 5 });
     expect(hasHandoff()).toBe(true);
-    expect(takeHandoff()).toEqual({ edit: 'Sleep.md', at: 5 });
+    expect(takeHandoff()).toEqual({ open: 'Sleep.md', at: 5 });
     expect(hasHandoff()).toBe(false);
     expect(takeHandoff()).toBeNull();
   });

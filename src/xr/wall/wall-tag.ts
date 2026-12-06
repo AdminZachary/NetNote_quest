@@ -1,7 +1,6 @@
 /**
  * The label over a group on the thinking wall: what the cards share, the note that seems to be
- * missing (pinch it to bring it into the group), and a question to think about, with a button to
- * write the answer as a new note linked to the whole group.
+ * missing (pinch it to bring it into the group), and a question to think about.
  */
 import { clusterQuestion, t } from '../../app/i18n';
 import type { ClusterInfo } from '../../core/insights/cluster';
@@ -66,22 +65,15 @@ export class WallTag extends Surface {
       ctx.fillText(l, P, y);
       y += 46;
     }
-    // bottom row: the candidates (bring into the group) and "write an answer"
+    // bottom row: the candidates (bring into the group)
     const by = H - P - 64;
     ctx.font = font(30, 600);
-    const answerLabel = '✎ ' + tr.answer;
-    const aw = ctx.measureText(answerLabel).width + 56;
-    const answer = { x: W - P - aw, y: by, w: aw, h: 64 };
-    if (info) {
-      drawButton(ctx, answer, answerLabel, 'gold', this.isHover('answer'), 30);
-      this.hit({ ...answer, id: 'answer' });
-    }
     let x = P;
     ctx.font = font(30, 600);
     for (const c of info?.candidates ?? []) {
       const label = '＋ ' + this.name(c.path);
       const w = Math.min(380, ctx.measureText(label).width + 44);
-      if (x + w > answer.x - 14) break;
+      if (x + w > W - P) break;
       const r = { x, y: by, w, h: 64 };
       drawButton(ctx, r, fit(ctx, label, w - 40), 'chip', this.isHover('add', c.path), 30);
       this.hit({ ...r, id: 'add', data: c.path });

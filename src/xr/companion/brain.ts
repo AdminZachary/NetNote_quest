@@ -44,7 +44,6 @@ export interface WorldView {
   suggestions(): Suggestion[];
   /** questions between topics */
   questions(): string[];
-  writing(): boolean;
   /** asleep, the first guide, a tour or the time machine running: no small talk */
   busy(): boolean;
 }
@@ -109,7 +108,6 @@ export class CompanionBrain {
   say(text: string, now: number, opts: SayOpts = {}): boolean {
     if (!this.enabled) return false;
     if (!this.chatty && !opts.force) return false;
-    if (this.world.writing() && !opts.force) return false;
     const buttons = opts.buttons ?? [];
     const chars = text.length + (opts.sub?.length ?? 0);
     // something to act on stays long enough to read and reach (up to 20 s)
@@ -156,13 +154,12 @@ export class CompanionBrain {
   tick(now: number): void {
     if (this.speech && now > this.speech.until) this.speech = null;
     if (this.moodUntil && now > this.moodUntil) this.setMood('idle', now);
-    if (this.world.writing() && this.speech && !this.speech.buttons.length) this.speech = null;
     const idle = now - this.lastActive;
     if (idle > 75_000 && this.mood !== 'sleep' && !this.world.busy()) {
       this.hush();
       this.setMood('sleep', now);
     }
-    const free = !this.world.writing() && !this.world.busy() && !this.speech;
+    const free = !this.world.busy() && !this.speech;
     if (free && this.greetHour >= 0) {
       this.insightsReady(now, this.greetHour);
       return;

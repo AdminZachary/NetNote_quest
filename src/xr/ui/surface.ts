@@ -58,11 +58,6 @@ export abstract class Surface {
   onAction: ActionHandler | null = null;
   /** Called when a finger (or ray) presses a button on any panel: for a click sound and a tick. */
   static onPress: ((surface: Surface, kind: 'touch' | 'ray', at: { x: number; y: number; z: number }) => void) | null = null;
-  /**
-   * Hand presses are ignored until this time: set while you type, so fingers tapping on a surface
-   * keyboard on your desk cannot press panels or stars by accident.
-   */
-  static quietUntil = 0;
   /** pointers that went down on this panel, with where (canvas px) they went down */
   private downs = new Map<number, { x: number; y: number; touch: boolean }>();
   /** the region being pressed, drawn lit until the press ends */
@@ -272,12 +267,6 @@ export abstract class Surface {
     }
   }
 
-  /** Is this an XR press arriving while you are typing? (Mouse clicks always pass.) */
-  static quiet(e: XRPointerEvent): boolean {
-    // only a fingertip touching: a pinch aimed with the ray is meant, even right after typing
-    return performance.now() < Surface.quietUntil && !/mouse|pen|screen/i.test(e.pointerType) && isTouch(e);
-  }
-
   /** The button being held down right now (pinched and not yet let go), if any. */
   get pressedId(): string | null {
     return this.pressed?.id ?? null;
@@ -352,7 +341,6 @@ export abstract class Surface {
       const p = this.toPx(e);
       if (!p) return;
       const touch = isTouch(e);
-      if (Surface.quiet(e)) return;
       this.downs.set(e.pointerId, { ...p, touch });
       const h = this.hitAt(p.x, p.y);
       if (h) {

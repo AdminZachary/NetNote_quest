@@ -68,10 +68,7 @@ export class WallBar extends Surface {
     const add = { x: 32, y: 296, w: W - 64, h: 84 };
     drawButton(ctx, add, tr.wallNew, 'primary', this.isHover('new'), 30);
     this.hit({ id: 'new', ...add });
-    const ren = { x: 32, y: 396, w: half, h: 76 };
-    const del = { x: 32 + half + 16, y: 396, w: half, h: 76 };
-    drawButton(ctx, ren, tr.rename, 'ghost', this.isHover('rename'), 26);
-    this.hit({ id: 'rename', ...ren });
+    const del = { x: 32, y: 396, w: W - 64, h: 76 };
     if (m.count > 1 || m.cards > 0) {
       drawButton(ctx, del, m.confirmDelete ? tr.deleteConfirm : tr.wallDelete, m.confirmDelete ? 'danger' : 'ghost', this.isHover('delete'), 26);
       this.hit({ id: 'delete', ...del });

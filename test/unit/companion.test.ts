@@ -9,7 +9,6 @@ const world = (over: Partial<WorldView> = {}): WorldView => ({
     { a: 'C.md', b: 'B.md', aName: 'C', bName: 'B', why: 'shared words' },
   ],
   questions: () => ['How does sleep relate to memory?'],
-  writing: () => false,
   busy: () => false,
   ...over,
 });
@@ -24,15 +23,6 @@ describe('companion brain', () => {
     b.hush();
     b.insightsReady(2000, 9);
     expect(b.speech).toBeNull();
-  });
-  it('never talks over your writing', () => {
-    let writing = true;
-    const b = new CompanionBrain(world({ writing: () => writing }), 0, () => 0);
-    b.created(100);
-    expect(b.speech).toBeNull();
-    writing = false;
-    b.created(200);
-    expect(b.speech).not.toBeNull();
   });
   it('keeps quiet for a while after speaking', () => {
     const b = new CompanionBrain(world(), 0, () => 0);

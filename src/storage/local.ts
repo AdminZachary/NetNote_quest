@@ -25,8 +25,6 @@ export const KEYS = {
   handoff: 'netnote.handoff',
   /** sound, companion, motion */
   prefs: 'netnote.prefs',
-  /** the keyboard diagnostics log */
-  kbLog: 'netnote.kblog',
 } as const;
 
 export type Key = (typeof KEYS)[keyof typeof KEYS];

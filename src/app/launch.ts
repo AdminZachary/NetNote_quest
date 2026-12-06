@@ -52,8 +52,11 @@ export function markLaunch(now = Date.now()): void {
   local.set(KEYS.launch, `${now}`);
 }
 
-/** What the headset window leaves for the 2D window: the note to show, or one to change. */
-export type Handoff = { open: string | null; at: number } | { edit: string; at: number };
+/** What the headset window leaves for the 2D window: the note to show. */
+export interface Handoff {
+  open: string | null;
+  at: number;
+}
 
 export function leaveHandoff(h: Handoff): void {
   local.setJSON(KEYS.handoff, h);
@@ -61,10 +64,9 @@ export function leaveHandoff(h: Handoff): void {
 
 /** The handoff left for this window, if any (taken: it is acted on once). */
 export function takeHandoff(): Handoff | null {
-  const h = local.getJSON<Partial<{ open: string | null; edit: string; at: number }> | null>(KEYS.handoff, null);
+  const h = local.getJSON<Partial<Handoff> | null>(KEYS.handoff, null);
   if (local.get(KEYS.handoff) !== null) local.remove(KEYS.handoff);
   if (!h || typeof h !== 'object') return null;
-  if (typeof h.edit === 'string') return { edit: h.edit, at: Number(h.at) || 0 };
   return { open: typeof h.open === 'string' ? h.open : null, at: Number(h.at) || 0 };
 }
 

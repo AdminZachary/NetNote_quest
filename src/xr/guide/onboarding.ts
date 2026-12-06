@@ -26,7 +26,6 @@ const DONE_MS = 5000;
 export interface GuideContext {
   immersive(): boolean;
   asleep(): boolean;
-  writing(): boolean;
   /** a toast is showing: the guide waits for it */
   toasting(): boolean;
 }
@@ -75,11 +74,11 @@ export class Onboarding {
 
   /**
    * Offer a tip: only after the first guide, never one you already use, never two close together,
-   * and never over a note you are writing. True when it is now on show.
+   * True when it is now on show.
    */
   offer(key: TipKey): boolean {
     const c = this.ctx;
-    if (!c.immersive() || c.asleep() || !this.complete || this.tipsSeen.has(key) || this.tip || c.writing()) return false;
+    if (!c.immersive() || c.asleep() || !this.complete || this.tipsSeen.has(key) || this.tip) return false;
     const now = this.now();
     if (now - this.tipAt < TIP_GAP_MS || c.toasting()) return false;
     this.remember(key);

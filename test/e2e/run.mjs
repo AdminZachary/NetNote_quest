@@ -5,8 +5,8 @@
  *   E2E_URL=https://localhost:8081/ npm run test:e2e   (uses the one already running)
  *
  * Drives the real app in Chromium: the desktop preview, then an immersive session with emulated
- * hands (pinch to read, pinch-and-drag one star onto another to connect, type the reason), and checks
- * that what was written survives a reload. Exit code 1 on any failure.
+ * hands (pinch to read, pinch-and-drag one star onto another to connect; writing opens the 2D page),
+ * and checks that what was made survives a reload. Exit code 1 on any failure.
  */
 import { createServer } from 'vite';
 import { chromium } from 'playwright';
@@ -423,7 +423,7 @@ async function immersive(browser) {
   const afterPull = await state(page);
   check(
     'pulling a pinched star towards you stretches a thread and brings its card out (no link is asked for)',
-    midPull.some((m) => m.thread) && afterPull.cards[0] === pullId && !afterPull.composer,
+    midPull.some((m) => m.thread) && afterPull.cards[0] === pullId,
     JSON.stringify({ pullId, midPull, cards: afterPull.cards }),
   );
   await page.waitForFunction(() => !window.netnote.app.turn && !window.netnote.app.materializer.busy, null, { timeout: 5000 });
@@ -586,286 +586,84 @@ async function immersive(browser) {
   }
   await pinch(page, 0);
   await page.waitForTimeout(700);
-  check('dragging a star onto another asks why they connect', (await state(page)).composer);
-  // changed your mind: × puts the writing card away and no link is made
-  const dropped = await page.evaluate((pair) => {
-    const { app, library } = window.netnote;
-    app.onComposer('close');
-    const name = pair[1].replace(/\.md$/, '');
-    const out = { open: app.composer.mesh.visible, linked: library.vault.notes.get(pair[0]).raw.includes(`[[${name}]]`) };
-    app.openComposer({ kind: 'reason', from: pair[0], to: pair[1] });
-    return out;
-  }, pair);
-  check('× on "why are these connected?" closes it without making the link', !dropped.open && !dropped.linked, JSON.stringify(dropped));
-
-  await page.evaluate(() => window.netnote.app.onComposer('type'));
-  await page.waitForTimeout(200);
-  await page.keyboard.type('both are ');
-  // the Quest keyboard keeps the rest in its own preview line and hands it over only as it closes,
-  // by setting the field's value without an input event: Save must still get every word
-  await page.evaluate(() => {
-    const f = window.netnote.app.input.field;
-    f.addEventListener('blur', () => (f.value = 'both are about retrieval'), { once: true });
-  });
-  check('while the keyboard is up, the writing card says so', await page.evaluate(() => window.netnote.app.input.typing));
-  await page.evaluate(() => window.netnote.app.onComposer('save'));
-  await page.waitForTimeout(800);
-  const raw = await page.evaluate((a) => window.netnote.library.vault.notes.get(a).raw, pair[0]);
   const name = pair[1].replace(/\.md$/, '');
-  check('the link and its reason are written into the note', raw.includes(`[[${name}]] — both are about retrieval`));
-
-  // the headset keyboard writes its own buffer into the text field (replacing it): typing in the
-  // middle of a paragraph must insert there, not wipe the paragraph
-  const mid = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-    a.openComposer({ kind: 'new' }, 'Walking clears the head.');
-    a.onComposer('type');
-    await wait(50);
-    a.input.setCaret('Walking'.length);
-    a.input.showKeyboard();
-    const f = a.input.field;
-    const out = [];
-    for (const v of [' X', ' XY', ' XYZ', ' XY']) {
-      f.value = v;
-      f.setSelectionRange(v.length, v.length);
-      f.dispatchEvent(new window.Event('input', { bubbles: true }));
-      out.push(a.input.text);
-    }
-    const caret = a.input.caret;
-    a.cancelComposer();
-    return { out, caret };
-  });
+  const linked = await page.evaluate((a) => ({ raw: window.netnote.library.vault.notes.get(a).raw, composer: 'composer' in window.netnote.app }), pair[0]);
   check(
-    'typing in the middle of a paragraph in the headset inserts there (backspace too), never clearing it',
-    mid.out.join('|') === 'Walking X clears the head.|Walking XY clears the head.|Walking XYZ clears the head.|Walking XY clears the head.' &&
-      mid.caret === 'Walking XY'.length,
-    JSON.stringify(mid),
+    'dragging a star onto another links them at once (no writing card in the headset)',
+    linked.raw.includes(`[[${name}]]`) && !linked.composer,
+    linked.raw.slice(-80),
   );
-  // Meta's documented behaviour: each time the system keyboard comes up it is a new editing session
-  // whose every key writes its whole buffer over the field. Backspace with nothing typed in this
-  // session still removes what was there before; the field is a one-line text input, as in Meta's sample.
-  // On the device, a field left EMPTY gets nothing more from the system keyboard (only key-downs):
-  // after the last typed letter is taken back, the mark goes back in by itself
-  const refill = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    a.openComposer({ kind: 'new' }, 'Walking helps');
-    a.onComposer('type');
-    const f = a.input.field;
-    const first = f.value;
-    f.value = 'x';
-    f.dispatchEvent(new window.Event('input', { bubbles: true }));
-    f.value = '';
-    f.dispatchEvent(new window.Event('input', { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 500));
-    const after = f.value;
-    const text = a.input.text;
-    a.cancelComposer();
-    return { first: first === '\u200b', after: after === '\u200b', text };
-  });
-  check(
-    'headset keyboard: the field never stays empty (the mark comes back), and nothing is deleted by it',
-    refill.first && refill.after && refill.text === 'Walking helps',
-    JSON.stringify(refill),
-  );
-  const back = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    a.openComposer({ kind: 'new' }, 'Walking helps');
-    a.onComposer('type');
-    const f = a.input.field;
-    const kind = f.tagName + ':' + (f.type ?? '');
-    const write = (v) => {
-      f.value = v;
-      f.setSelectionRange(v.length, v.length);
-      f.dispatchEvent(new window.Event('input', { bubbles: true }));
-      return a.input.text;
-    };
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const steps = [];
-    // the field emptied with nothing typed is never a Backspace (the keyboard's own Backspace sends
-    // nothing at all once it has nothing of its own left; seen on the device)
-    write('');
-    await wait(400);
-    steps.push(a.input.text);
-    write('');
-    await wait(400);
-    steps.push(a.input.text);
-    // the keyboard emptying the field just before it writes a letter is no Backspace
-    write('');
-    steps.push(write('s'));
-    steps.push(write('s!'));
-    steps.push(write('s'));
-    // the keyboard takes the last letter it typed away; the key coming up afterwards (and the cursor
-    // moving) must not count as one more Backspace
-    write('');
-    f.dispatchEvent(new window.KeyboardEvent('keyup', { key: 'Unidentified', bubbles: true }));
-    document.dispatchEvent(new window.Event('selectionchange'));
-    await wait(400);
-    steps.push(a.input.text);
-    write('');
-    await wait(400);
-    steps.push(a.input.text);
-    // the panel's own ⌫ (the system keyboard tells the page nothing when it has nothing of its own to
-    // delete): one character each, and typing goes on where it left off
-    a.onComposer('delete');
-    steps.push(a.input.text);
-    steps.push(write('x'));
-    a.onComposer('delete');
-    steps.push(a.input.text);
-    steps.push(write('xy'));
-    a.cancelComposer();
-    return { kind, steps };
-  });
-  check(
-    'headset keyboard: an emptied field never deletes old text, typing goes in at the cursor, the panel ⌫ deletes',
-    back.kind === 'INPUT:text' &&
-      back.steps.join('|') ===
-        'Walking helps|Walking helps|Walking helpss|Walking helpss!|Walking helpss|Walking helps|Walking helps|Walking help|Walking helpx|Walking help|Walking helpy',
-    JSON.stringify(back),
-  );
-  // the keyboard came up without a real focus (seen on the device): its keys only empty the field and
-  // their text never comes, so an emptied field must not delete anything then
-  const detached = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    a.openComposer({ kind: 'new' }, 'Walking helps');
-    a.onComposer('type');
-    const normal = a.input.detached;
-    a.input.detached = true;
-    const f = a.input.field;
-    const results = [];
-    for (let i = 0; i < 3; i++) {
-      f.value = '';
-      f.dispatchEvent(new window.Event('input', { bubbles: true }));
-      await wait(400);
-      results.push(a.input.text);
-    }
-    const marked = f.value === '\u200b';
-    a.cancelComposer();
-    return { normal, results, marked };
-  });
-  check(
-    'headset keyboard not attached to the field: its keys never delete the note (and the mark comes back)',
-    detached.normal === false && detached.results.every((t) => t === 'Walking helps') && detached.marked,
-    JSON.stringify(detached),
-  );
-  // changing what a note already says is done in the 2D page: "Edit in 2D" opens it there, ready to type
-  const ed = await page.evaluate(async () => {
-    const { app: a, workspace } = window.netnote;
+  // the headset is only for arranging: a card has two buttons, and "✎ Write later" only marks it for the 2D page
+  const later = await page.evaluate(async () => {
+    const { app: a, workspace, library } = window.netnote;
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     a.select('Sleep.md');
-    await wait(300);
-    // (the headset session is left as it would be, but kept here so the rest of this run can go on)
-    const exitXR = a.world.exitXR;
-    let left = 0;
-    a.world.exitXR = () => left++;
-    const c = a.cards[0];
+    await wait(400);
+    const c = a.cards.find((x) => x.path === 'Sleep.md');
     c.repaint();
-    const r = c.regionCenter('edit');
+    const buttons = ['wall', 'later', 'edit', 'pin', 'delete', 'path', 'append', 'rename'].filter((id) => c.regionCenter(id));
+    const r = c.regionCenter('later');
     c.clickAt(r.x, r.y);
     await wait(400);
+    // an idea from the insights, not written yet
+    await a.markLater({ title: 'Walking clears the head', body: 'A short walk before writing.' });
+    const marked = ((await library.getState('later')) ?? []).map((x) => x.path ?? x.title);
+    // leave the headset: the 2D page lists what was marked, at the top
+    const exitXR = a.world.exitXR;
+    a.world.exitXR = () => {};
+    a.dock.repaint();
+    const e = a.dock.regionCenter('exit');
+    a.dock.clickAt(e.x, e.y);
+    await wait(700);
     a.world.exitXR = exitXR;
-    const text = document.querySelector('[data-testid="ws-text"]');
-    const out = {
-      shown: !workspace.hidden,
-      raw: !!text && window.netnote.library.vault.notes.get('Sleep.md').raw.endsWith(text.value) && text.value.length > 0,
-      focused: document.activeElement === text,
-      atEnd: !!text && text.selectionStart === text.value.length,
-      noEditor: !('editor' in a),
-      left,
-    };
+    const box = document.querySelector('[data-testid=ws-later]');
+    const items = box ? [...box.querySelectorAll('.nn-item b')].map((b) => b.textContent) : [];
+    // pick the unwritten idea: the note starts with its title and first lines, ready to type
+    const idea = box && [...box.querySelectorAll('.nn-item')].find((b) => b.textContent.includes('Walking clears'));
+    idea?.click();
+    await wait(700);
+    const draft = library.vault.notes.get('Inbox/Walking clears the head.md')?.raw ?? '';
+    const focused = document.activeElement?.tagName;
+    const left = ((await library.getState('later')) ?? []).length;
+    const stillListed = [...document.querySelectorAll('[data-testid=ws-later] .nn-item b')].map((b) => b.textContent);
     workspace.hidden = true;
     document.activeElement?.blur?.();
-    return out;
+    return {
+      buttons,
+      marked,
+      items,
+      draft,
+      focused,
+      left,
+      stillListed,
+      menu: a.dock.actions.join(','),
+      noTyping: !('input' in a) && !('composer' in a) && !('search' in a) && !('editor' in a),
+    };
   });
+  check('a card has just two buttons: to the wall, and write later', later.buttons.join() === 'wall,later', later.buttons.join());
   check(
-    '"Edit ↗" on a card opens that note in the 2D page, its text ready to type in (no editor in the headset)',
-    ed.shown && ed.raw && ed.focused && ed.atEnd && ed.noEditor && ed.left === 1,
-    JSON.stringify(ed),
+    '"✎ Write later" marks a note (and an unwritten idea) for the 2D page',
+    later.marked.includes('Sleep.md') && later.marked.includes('Walking clears the head'),
+    later.marked.join(', '),
   );
-  // The Quest system keyboard, played back as the device logs show it: it keeps its own buffer and
-  // on every key clears the field and writes the whole buffer (cursor reported at 0); a Backspace with
-  // its buffer empty sends nothing at all, not even a key-down. Keys come every 50 ms
-  // (a held Backspace repeats that fast).
-  const quest = await page.evaluate(async () => {
-    const a = window.netnote.app;
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    a.openComposer({ kind: 'new' }, 'Walking helps');
-    a.onComposer('type');
-    const f = a.input.field;
-    let buf = '';
-    const write = (v) => {
-      f.value = v;
-      f.setSelectionRange(0, 0);
-      f.dispatchEvent(new window.InputEvent('input', { bubbles: true }));
-    };
-    // its text sometimes comes 10 ms after the clearing: that must never count as a Backspace
-    const key = async (ch, gap = 0) => {
-      buf += ch;
-      write('');
-      if (gap) await wait(gap);
-      write(buf);
-      await wait(50);
-      return `${a.input.text}@${a.input.caret}`;
-    };
-    const back = async () => {
-      if (buf) {
-        buf = buf.slice(0, -1);
-        write('');
-        if (buf) write(buf);
-      }
-      await wait(50);
-      return `${a.input.text}@${a.input.caret}`;
-    };
-    const steps = [await key(' ', 12), await key(' '), await key('x', 12)];
-    for (let i = 0; i < 7; i++) steps.push(await back());
-    steps.push(await key('y', 12));
-    a.cancelComposer();
-    return steps;
-  });
   check(
-    'Quest keyboard played back: spaces move the cursor, a held Backspace takes back what it typed and nothing of the note, late letters never delete',
-    quest.join('|') ===
-      'Walking helps @14|Walking helps  @15|Walking helps  x@16|Walking helps  @15|Walking helps @14|Walking helps@13|Walking helps@13|Walking helps@13|Walking helps@13|Walking helps@13|Walking helpsy@14',
-    quest.join('|'),
+    'back in 2D, what was marked waits at the top of the list',
+    later.items.includes('Sleep') && later.items.includes('Walking clears the head'),
+    later.items.join(', '),
   );
-  // Every one-line field (Find, a new name, a wall's name, a link's reason): the headset keyboard
-  // sends Return BEFORE it hands its text over (with no input event). Finishing on Return must wait
-  // for the text, or the field closes empty and the words arrive after nobody is listening.
-  const oneLine = await page.evaluate(async () => {
-    const { app, library } = window.netnote;
-    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    const returnThenText = async (text) => {
-      const f = app.input.field;
-      f.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-      await wait(70);
-      f.value = text; // the keyboard's buffer, handed over late and silently
-      await wait(1200);
-    };
-    // Find: Return opens the first match of what was typed
-    app.select('Walking.md');
-    await wait(300);
-    app.openSearch();
-    app.onSearch('type');
-    await returnThenText('Caffeine');
-    const find = { open: app.search.mesh.visible, selected: app.graph.selected };
-    // Rename (one line): what you typed after the name is kept
-    app.openComposer({ kind: 'rename', path: 'Habits.md' }, 'Habits');
-    app.onComposer('type');
-    await returnThenText(' and routines');
-    const renamed = library.vault.notes.has('Habits and routines.md');
-    if (renamed) {
-      await library.rename('Habits and routines.md', 'Habits');
-      await wait(300);
-    }
-    return { find, renamed, composer: app.composer.mesh.visible };
-  });
   check(
-    'Find in the headset: typing then Return opens what you typed (text handed over late)',
-    !oneLine.find.open && oneLine.find.selected === 'Caffeine.md',
-    JSON.stringify(oneLine.find),
+    'picking an idea starts its note with its title and first lines, and unmarks it',
+    later.draft.includes('# Walking clears the head') &&
+      later.draft.includes('A short walk before writing.') &&
+      later.left === 1 &&
+      !later.stillListed.includes('Walking clears the head'),
+    JSON.stringify({ draft: later.draft.slice(0, 80), left: later.left, listed: later.stillListed }),
   );
-  check('Rename in the headset: typing then Return keeps the new name (text handed over late)', oneLine.renamed && !oneLine.composer, JSON.stringify(oneLine));
+  check(
+    'the menu is short (overview, more, recenter, exit) and nothing in the headset takes typing',
+    later.menu === 'topics,more,recenter,exit' && later.noTyping,
+    later.menu,
+  );
   // a long note: pinch the text and drag it up to read on (and flick it: it carries on)
   const scrolled = await page.evaluate(async () => {
     const { app, library } = window.netnote;
@@ -929,10 +727,11 @@ async function wall(browser) {
   const tag = await page.evaluate(() => {
     const t = window.netnote.app.tags[0];
     t.repaint();
-    return { q: t.question, add: t.regionCenter('add'), answer: t.regionCenter('answer') };
+    return { q: t.question, add: t.regionCenter('add'), answer: t.regionCenter('answer') ?? null };
   });
   check('the group asks a question', tag.q.length > 20, tag.q.slice(0, 60));
   check('the group suggests a missing note', !!tag.add);
+  check("the group's question is only to think about (no writing button in the headset)", tag.answer === null);
   // the handle under the wall carries the whole wall: swing it around you and the wall turns with it
   const carried = await page.evaluate(async () => {
     const { app } = window.netnote;
@@ -968,32 +767,10 @@ async function wall(browser) {
   await page.waitForTimeout(400);
   const n = (await state(page)).wall.length;
   check('pinching the suggestion brings it into the group', n === 3, `${n} on the wall`);
-  await page.evaluate(() => {
-    const t = window.netnote.app.tags[0];
-    t.repaint();
-    const a = t.regionCenter('answer');
-    t.clickAt(a.x, a.y);
-  });
-  await page.waitForTimeout(300);
-  check('"write an answer" opens the writing card', (await state(page)).composer);
-  await page.keyboard.type('Sleep replays the day');
-  await page.evaluate(() => window.netnote.app.onComposer('save'));
-  await page.waitForTimeout(900);
-  const answer = await page.evaluate(() => {
-    const v = window.netnote.library.vault;
-    const n = v.notes.get('Inbox/Sleep replays the day.md');
-    return { raw: n?.raw ?? '', wall: window.netnote.app.state.wall };
-  });
-  check(
-    'the answer is a new note linked to every card of the group',
-    answer.raw.includes('[[Sleep]]') && answer.raw.includes('[[Memory replay]]'),
-    answer.raw.slice(-90),
-  );
-  check('the answer joins the group on the wall', answer.wall.includes('Inbox/Sleep replays the day.md'));
   await page.waitForTimeout(600); // the wall is saved shortly after a change
   await ready(page);
   const after = await page.evaluate(() => window.netnote.app.state.wall.length);
-  check('the wall comes back after a reload', after === 4, `${after} cards`);
+  check('the wall comes back after a reload', after === 3, `${after} cards`);
   // several walls: a new one starts empty and "To wall" puts the card there; the first comes back intact
   const walls = await page.evaluate(async () => {
     const { app } = window.netnote;
@@ -1015,7 +792,7 @@ async function wall(browser) {
   });
   check(
     'a new wall starts empty, "To wall" puts a card on the open wall, and switching back shows the first wall again',
-    walls.fresh === 0 && walls.second.join() === 'Caffeine.md' && walls.back.length === 4 && !walls.back.includes('Caffeine.md') && walls.count === 2,
+    walls.fresh === 0 && walls.second.join() === 'Caffeine.md' && walls.back.length === 3 && !walls.back.includes('Caffeine.md') && walls.count === 2,
     JSON.stringify(walls),
   );
   await page.evaluate(() => window.netnote.app.wallBar.onAction('next'));
@@ -1797,61 +1574,16 @@ async function insights(browser) {
     return k;
   });
   await page.waitForTimeout(300);
-  check('"connect" on a hidden link asks why', (await state(page)).composer);
-  await page.evaluate(() => window.netnote.app.onComposer('cancel')); // skip the reason: link without one
   await page.waitForTimeout(600);
   const still = await page.evaluate((k) => window.netnote.app.insightsPanel.rows.some((r) => r.key === k), linkedKey);
   check('a connected suggestion leaves the list', !still);
+  const wanted = await page.evaluate(() => {
+    const a = window.netnote.app;
+    const row = [...a.rowsByKey.values()].find((r) => r.actions.some((x) => x.id === 'write'));
+    return row?.actions.find((x) => x.id === 'write').label ?? '';
+  });
+  check('an idea worth writing is marked for later in the headset, not written there', wanted.includes('Write later'), wanted);
   check('no page errors (insights)', errors.length === 0, errors[0]);
-  await ctx.close();
-}
-
-async function editing(browser) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, ignoreHTTPSErrors: true });
-  const page = await ctx.newPage();
-  const errors = [];
-  page.on('pageerror', (e) => errors.push(e.message));
-  await ready(page);
-  const press = (id) =>
-    page.evaluate((id) => {
-      const c = window.netnote.app.cards[0];
-      c.repaint();
-      const r = c.regionCenter(id);
-      c.clickAt(r.x, r.y);
-    }, id);
-  await page.evaluate(() => window.netnote.app.select('Habit loop.md'));
-  // every action on a card has its button (none pushed off the top row)
-  const buttons = await page.evaluate(() => {
-    const c = window.netnote.app.cards[0];
-    c.repaint();
-    return ['append', 'pin', 'wall', 'delete', 'rename', 'path', 'edit'].filter((id) => !c.regionCenter(id));
-  });
-  check('a card shows all its buttons: Add, Edit, Pin, To wall, Delete, Rename, Path to…', buttons.length === 0, JSON.stringify(buttons));
-  await press('rename');
-  await page.waitForTimeout(200);
-  await page.evaluate(() => window.netnote.app.input.clear());
-  await page.keyboard.type('Cue routine reward');
-  await page.evaluate(() => window.netnote.app.onComposer('save'));
-  await page.waitForTimeout(700);
-  await page.waitForFunction(() => window.netnote.app.cards[0]?.path === 'Cue routine reward.md', null, { timeout: 4000 }).catch(() => undefined);
-  const r = await page.evaluate(() => {
-    const v = window.netnote.library.vault;
-    return {
-      renamed: v.notes.has('Cue routine reward.md'),
-      old: v.notes.has('Habit loop.md'),
-      habits: v.notes.get('Habits.md').raw,
-      card: window.netnote.app.cards[0].path,
-    };
-  });
-  check('renaming a note in the headset updates every link to it', r.renamed && !r.old && r.habits.includes('[[Cue routine reward]]'));
-  check('the open card follows the renamed note', r.card === 'Cue routine reward.md', r.card);
-  await press('delete');
-  const asked = await page.evaluate(() => window.netnote.library.vault.notes.has('Cue routine reward.md'));
-  await press('delete');
-  await page.waitForFunction(() => window.netnote.app.state.cards.length === 0, null, { timeout: 3000 }).catch(() => undefined);
-  const gone = await page.evaluate(() => !window.netnote.library.vault.notes.has('Cue routine reward.md') && window.netnote.app.state.cards.length === 0);
-  check('delete asks once, then deletes and closes the card', asked && gone);
-  check('no page errors (editing)', errors.length === 0, errors[0]);
   await ctx.close();
 }
 
@@ -2015,52 +1747,41 @@ async function handsDirect(browser) {
   });
   await page.waitForTimeout(1200);
   // push the right index fingertip through a button on the menu and back out
-  const poke = (id, quietFirst = false) =>
-    page.evaluate(
-      async ([id, quietFirst]) => {
-        const { app, world } = window.netnote;
-        const d = app.dock;
-        const V = d.mesh.position.constructor;
-        const Q = d.mesh.quaternion.constructor;
-        d.repaint();
-        const r = d.regionCenter(id);
-        const btn = d.mesh.localToWorld(new V((r.x / d.pxW - 0.5) * d.widthM, (0.5 - r.y / d.pxH) * d.heightM, 0));
-        const n = new V(0, 0, 1).applyQuaternion(d.mesh.getWorldQuaternion(new Q()));
-        const hand = window.IWER_DEVICE.hands.right;
-        const tip = world.player.indexTipSpaces.right;
-        const wait = (ms) => new Promise((res) => setTimeout(res, ms));
-        const tipNow = () => {
-          tip.updateMatrixWorld();
-          return new V().setFromMatrixPosition(tip.matrixWorld);
-        };
-        let acted = null;
-        const was = d.onAction;
-        d.onAction = (a, ...rest) => {
-          acted = a;
-          was?.(a, ...rest);
-        };
-        if (quietFirst) {
-          app.input.begin('', () => undefined);
-          app.input.onTyped?.();
+  const poke = (id) =>
+    page.evaluate(async (id) => {
+      const { app, world } = window.netnote;
+      const d = app.dock;
+      const V = d.mesh.position.constructor;
+      const Q = d.mesh.quaternion.constructor;
+      d.repaint();
+      const r = d.regionCenter(id);
+      const btn = d.mesh.localToWorld(new V((r.x / d.pxW - 0.5) * d.widthM, (0.5 - r.y / d.pxH) * d.heightM, 0));
+      const n = new V(0, 0, 1).applyQuaternion(d.mesh.getWorldQuaternion(new Q()));
+      const hand = window.IWER_DEVICE.hands.right;
+      const tip = world.player.indexTipSpaces.right;
+      const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+      const tipNow = () => {
+        tip.updateMatrixWorld();
+        return new V().setFromMatrixPosition(tip.matrixWorld);
+      };
+      let acted = null;
+      const was = d.onAction;
+      d.onAction = (a, ...rest) => {
+        acted = a;
+        was?.(a, ...rest);
+      };
+      const dist = btn.distanceTo(world.camera.getWorldPosition(new V()));
+      for (const k of [0.06, 0.02, 0.005, -0.008, 0.06]) {
+        const want = btn.clone().addScaledVector(n, k);
+        for (let i = 0; i < 3; i++) {
+          const off = want.clone().sub(tipNow());
+          hand.position.set(hand.position.x + off.x, hand.position.y + off.y, hand.position.z + off.z);
+          await wait(110);
         }
-        const dist = btn.distanceTo(world.camera.getWorldPosition(new V()));
-        for (const k of [0.06, 0.02, 0.005, -0.008, 0.06]) {
-          if (quietFirst) app.input.onTyped?.(); // still typing
-          const want = btn.clone().addScaledVector(n, k);
-          for (let i = 0; i < 3; i++) {
-            const off = want.clone().sub(tipNow());
-            hand.position.set(hand.position.x + off.x, hand.position.y + off.y, hand.position.z + off.z);
-            await wait(110);
-          }
-        }
-        d.onAction = was;
-        if (quietFirst) app.input.end();
-        return { acted, dist };
-      },
-      [id, quietFirst],
-    );
-  const typed = await poke('search', true);
-  check('while you type, a resting fingertip presses nothing', typed.acted === null, String(typed.acted));
+      }
+      d.onAction = was;
+      return { acted, dist };
+    }, id);
   await page.evaluate(() => window.netnote.app.select('Memory.md'));
   await page.waitForTimeout(400);
   const toss = await page.evaluate(() => {
@@ -2274,8 +1995,8 @@ async function handsDirect(browser) {
   check('two pinches are not a pull', !pinchPull);
   await page.evaluate(() => window.netnote.app.graph.setSelected(null));
   await page.waitForTimeout(600);
-  const pressed = await poke('search');
-  check('a fingertip press on the menu works (no ray needed)', pressed.acted === 'search', String(pressed.acted));
+  const pressed = await poke('recenter');
+  check('a fingertip press on the menu works (no ray needed)', pressed.acted === 'recenter', String(pressed.acted));
   const onlyMenu = await page.evaluate(() => window.netnote.app.pokeable.map((o) => o.name).sort());
   check('only the menu bar answers a fingertip; other panels take the ray', onlyMenu.join() === 'dock,tools', onlyMenu.join());
   check('with hands, the menu sits within reach of a fingertip', pressed.dist < 0.56, `${pressed.dist.toFixed(2)} m`);
@@ -2443,40 +2164,6 @@ async function explore(browser) {
   check('data flows along the links of the note you read', m.flows > 0, `${m.flows} particles`);
   check('a thread ties the card to its star', m.tethers >= 1);
 
-  // path finder: from Memory.md to a note three links away
-  const far = await app(() => {
-    const g = window.netnote.app.graph;
-    const v = window.netnote.library.vault;
-    const dist = new Map([['Memory.md', 0]]);
-    let q = ['Memory.md'];
-    while (q.length) {
-      const n = [];
-      for (const id of q)
-        for (const m of g.neighboursOf(id))
-          if (!dist.has(m)) {
-            dist.set(m, dist.get(id) + 1);
-            n.push(m);
-          }
-      q = n;
-    }
-    return [...dist].find(([id, d]) => d >= 3 && v.notes.has(id))?.[0] ?? null;
-  });
-  await app(() => {
-    const c = window.netnote.app.cards[0];
-    c.repaint();
-    const r = c.regionCenter('path');
-    c.clickAt(r.x, r.y);
-  });
-  const picking = (await state(page)).pathPick;
-  await app((id) => window.netnote.app.select(id), far);
-  const s1 = await state(page);
-  check(
-    '"path to…" then a second note finds the chain of links',
-    picking === 'Memory.md' && s1.path?.length >= 4 && s1.path.at(-1) === far,
-    s1.path?.join(' → '),
-  );
-  check('the found path lights up and flows gold', s1.flows > 0);
-
   // the More row: time machine, tour, sound, motion
   await app(() => window.netnote.app.onDock('more'));
   check('"More" opens the row of extras above the menu', (await state(page)).tools);
@@ -2516,29 +2203,8 @@ async function explore(browser) {
   check('the companion floats beside you', pet.companion.visible && pet.companion.enabled);
   await app(() => window.netnote.app.brain.poke(performance.now()));
   check('poking it gets an answer', !!(await state(page)).companion.speech);
-  await app(() => window.netnote.app.onDock('new'));
-  await page.waitForTimeout(1500);
-  const writing = await state(page);
-  check('it steps aside while you write', writing.composer && !writing.companion.visible, JSON.stringify({ composer: writing.composer, ...writing.companion }));
-  await app(() => window.netnote.app.cancelComposer());
-  await page.waitForTimeout(200);
-  // adding to a note: "Add" opens the writing card for it, and what is written goes at the end
   await app(() => window.netnote.app.select('Walking.md'));
   await page.waitForTimeout(300);
-  const added = await app(async () => {
-    const a = window.netnote.app;
-    const c = a.cards[0];
-    c.repaint();
-    const r = c.regionCenter('append');
-    c.clickAt(r.x, r.y);
-    const open = a.composer.mesh.visible && a.writeMode?.kind === 'append';
-    a.input.setText('Walking loosens a stuck thought.');
-    a.onComposer('save');
-    await new Promise((res) => setTimeout(res, 800));
-    const raw = window.netnote.library.vault.notes.get('Walking.md').raw;
-    return { open, end: raw.trimEnd().endsWith('Walking loosens a stuck thought.'), front: raw.startsWith('---\ncreated:') };
-  });
-  check('"Add" on a card writes more at the end of that note (what was there stays)', added.open && added.end && added.front, JSON.stringify(added));
   // the companion: beside the card, on top, with buttons that act
   await app(() => window.netnote.app.onTool('pet'));
   await app(() => window.netnote.app.onTool('pet'));
@@ -2605,7 +2271,7 @@ const server = process.env.E2E_URL ? null : await createServer({ server: { port:
 await server?.listen();
 const browser = await launch();
 try {
-  const all = { firstRun, desktop, immersive, wall, cardsInAir, media, insights, editing, explore, mixedReality, handsDirect };
+  const all = { firstRun, desktop, immersive, wall, cardsInAir, media, insights, explore, mixedReality, handsDirect };
   // E2E_ONLY=wall,cardsInAir runs just those scenarios (while working on them)
   const only = process.env.E2E_ONLY?.split(',');
   for (const [name, run] of Object.entries(all)) if (!only || only.includes(name)) await run(browser);

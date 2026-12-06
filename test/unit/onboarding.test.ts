@@ -19,10 +19,10 @@ function memoryStorage(): Storage {
 
 function setup(opts: { asleep?: boolean } = {}) {
   let now = 1000;
-  const state = { immersive: true, asleep: opts.asleep ?? false, writing: false, toasting: false };
+  const state = { immersive: true, asleep: opts.asleep ?? false, toasting: false };
   const shown: { text: string; step?: string; gesture?: string }[] = [];
   const g = new Onboarding(
-    { immersive: () => state.immersive, asleep: () => state.asleep, writing: () => state.writing, toasting: () => state.toasting },
+    { immersive: () => state.immersive, asleep: () => state.asleep, toasting: () => state.toasting },
     (text, step, gesture) => shown.push({ text, step, gesture }),
     () => now,
   );
@@ -108,14 +108,11 @@ describe('one-time tips', () => {
     expect(JSON.parse(localStorage.getItem(KEYS.xrTips)!)).toEqual(['flick', 'lumen']);
   });
 
-  it('never shows a tip while writing, asleep or outside the headset', () => {
+  it('never shows a tip while asleep or outside the headset', () => {
     const { g, state, tick } = setup();
     g.start();
     finishTour(g);
     tick(6000);
-    state.writing = true;
-    expect(g.offer('wall')).toBe(false);
-    state.writing = false;
     state.asleep = true;
     expect(g.offer('wall')).toBe(false);
     state.asleep = false;

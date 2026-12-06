@@ -12,6 +12,7 @@
  */
 import { t } from '../app/i18n';
 import type { Library } from '../app/library';
+import { laterKey, readLater, removeLater, type LaterItem } from '../app/later';
 import { insightRows } from '../app/insight-rows';
 import type { NoteView } from '../core/vault/vault';
 import { GRAPH2D_CSS, Graph2D } from './graph2d';
@@ -59,6 +60,9 @@ const CSS = `
 .nn-item b{display:block;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nn-item small{display:block;color:#8ea3c4;font-size:13.5px;line-height:1.45;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nn-count{color:#7f93b3;font-size:13.5px;padding:4px 12px 8px}
+.nn-later{margin:0 0 10px;padding:6px;border:1px solid rgba(255,209,102,.35);border-radius:12px;background:rgba(255,209,102,.05)}
+.nn-later .nn-count{color:#ffd166}
+.nn-later .nn-item b::before{content:'✎ ';color:#ffd166}
 .nn-main{padding:18px 28px 28px;display:flex;flex-direction:column;align-items:center}
 .nn-doc{width:100%;max-width:760px;display:flex;flex-direction:column;gap:12px;flex:1;min-height:0}
 .nn-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -154,6 +158,8 @@ interface LinkRow {
 export class Workspace {
   readonly root: HTMLDivElement;
   current: string | null = null;
+  /** marked in the headset to write about here ("write later") */
+  later: LaterItem[] = [];
   private mode: 'edit' | 'read' = 'edit';
   private query = '';
   private dirty = false;
@@ -278,6 +284,23 @@ export class Workspace {
     this.renderSide();
   }
 
+  /** Read again what was marked in the headset to write later, and show it at the top of the list. */
+  async refreshLater(): Promise<void> {
+    if (!this.deps.library.meta) return;
+    this.later = await readLater(this.deps.library);
+    this.renderList();
+  }
+
+  /** Start on something marked in the headset: open the note to write in (or start it), and unmark it. */
+  private async writeLater(item: LaterItem): Promise<void> {
+    await removeLater(this.deps.library, laterKey(item));
+    this.later = this.later.filter((x) => laterKey(x) !== laterKey(item));
+    const vault = this.deps.library.vault;
+    if (item.path && vault?.notes.has(item.path)) await this.edit(item.path);
+    else await this.newNote(item.title, item.body);
+    this.renderList();
+  }
+
   /** Open a note ready to write in (from the headset: its text, with the cursor at the end). */
   async edit(path: string): Promise<void> {
     if (this.graphing) this.setGraph(false);
@@ -372,6 +395,24 @@ export class Workspace {
       : [...vault.notes.values()]
           .sort((a, b) => b.mtime - a.mtime || a.name.localeCompare(b.name))
           .map((n) => ({ path: n.path, name: n.name, sub: firstLine(n.content, n.name) || n.folder }));
+    if (!q && this.later.length) {
+      // marked in the headset: what you meant to write about, first
+      const box = this.div('nn-later');
+      box.setAttribute('data-testid', 'ws-later');
+      box.append(this.div('nn-count', tr.wsLater(this.later.length)));
+      for (const item of this.later) {
+        const b = this.el('button', 'nn-item') as HTMLButtonElement;
+        b.type = 'button';
+        const name = this.el('b');
+        name.textContent = item.path ? (vault.notes.get(item.path)?.name ?? item.title) : item.title;
+        const sub = this.el('small');
+        sub.textContent = item.path ? tr.wsLaterEdit : tr.wsLaterNew;
+        b.append(name, sub);
+        b.addEventListener('click', () => void this.writeLater(item));
+        box.append(b);
+      }
+      list.append(box);
+    }
     list.append(this.div('nn-count', tr.wsCount(rows.length)));
     if (q && !rows.length) {
       // nothing found: say so, and offer to write that note
@@ -592,7 +633,8 @@ export class Workspace {
     if (this.mode === 'read') this.renderMain();
   }
 
-  private async newNote(named?: string): Promise<void> {
+  private async newNote(named?: string, body = ''): Promise<void> {
+    if (this.graphing) this.setGraph(false);
     await this.saveNow();
     const tr = t();
     const vault = this.deps.library.vault;
@@ -608,7 +650,7 @@ export class Workspace {
         .trim() || tr.newNoteTitle;
     let name = base;
     for (let i = 2; [...vault.notes.values()].some((n) => n.name === name); i++) name = `${base} ${i}`;
-    const path = await this.deps.library.createNote(name, 'Inbox', `# ${name}\n\n`);
+    const path = await this.deps.library.createNote(name, 'Inbox', `# ${name}\n\n${body ? body.trim() + '\n' : ''}`);
     this.mode = 'edit';
     await this.open(path);
     const title = this.els.title;

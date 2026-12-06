@@ -83,29 +83,16 @@ async function main(): Promise<void> {
   // a new opening of the app (or of the page): the first time into the headset starts dark and two
   // claps bring everything out; later times in, it is all already out
   if (!headsetOnly) markLaunch();
-  // the headset window asked the 2D window to open a note for writing: leaving the room after that
-  // must not leave a second note ("show this one") that would replace the request
-  let editHanded = false;
   app = new NetNoteApp(world, library, {
     onExit: () => {
       if (headsetOnly) {
-        if (!editHanded) leaveHandoff({ open: app?.graph.selected ?? null, at: Date.now() });
+        leaveHandoff({ open: app?.graph.selected ?? null, at: Date.now() });
         return;
       }
       workspace.hidden = false;
-      // carry on with the note you were looking at inside
+      // carry on with the note you were looking at inside, with what you marked to write at the top
+      void workspace.refreshLater();
       if (app?.graph.selected) void workspace.open(app.graph.selected);
-    },
-    // changing what a note says: in the 2D page, opened ready to write
-    onEdit: (path) => {
-      if (headsetOnly) {
-        editHanded = true;
-        leaveHandoff({ edit: path, at: Date.now() });
-        return;
-      }
-      landing.hidden = true;
-      workspace.hidden = false;
-      void workspace.edit(path);
     },
   });
 
@@ -149,6 +136,7 @@ async function main(): Promise<void> {
   await open(await chooseLibrary(library, fresh ? [...sample, ...(await sampleAttachments(sampleUrls))] : sample, storage.get(KEYS.last)));
   await landing.refresh();
   workspace.render();
+  void workspace.refreshLater();
   // the first time on this device: a short tour of everything (the Tour button plays it again)
   // (the store app keeps its own mark: a tour seen in the browser does not count for it)
   const TOUR = inApp ? KEYS.tourApp : KEYS.tour;
@@ -180,9 +168,9 @@ async function main(): Promise<void> {
       if (library.meta) await library.open(library.meta.id);
       await landing.refresh();
       workspace.render();
+      await workspace.refreshLater();
       if (!h) return;
-      if ('edit' in h) await workspace.edit(h.edit);
-      else if (h.open) await workspace.open(h.open);
+      if (h.open) await workspace.open(h.open);
     };
     const pickUpOnce = (): void => {
       picking = picking.then(pickUp).catch(() => undefined);
