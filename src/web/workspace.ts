@@ -282,6 +282,16 @@ export class Workspace {
     this.renderList();
     this.renderMain();
     this.renderSide();
+    this.toTop();
+  }
+
+  /** A note just opened starts at its top, wherever the page was scrolled (e.g. down at its links). */
+  private toTop(): void {
+    const body = this.els.main.parentElement;
+    if (body) body.scrollTop = 0;
+    this.els.main.scrollTop = 0;
+    this.els.side.scrollTop = 0;
+    this.root.ownerDocument.defaultView?.scrollTo(0, 0);
   }
 
   /** Read again what was marked in the headset to write later, and show it at the top of the list. */

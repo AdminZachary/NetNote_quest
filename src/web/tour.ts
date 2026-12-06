@@ -110,6 +110,8 @@ export class Tour {
     this.root.hidden = false;
     this.doc.addEventListener('keydown', this.onKey, true);
     window.addEventListener('resize', this.onMove);
+    // scrolling anything (the page, or a column) moves the target: follow it
+    window.addEventListener('scroll', this.onMove, true);
     this.go(0);
   }
 
@@ -118,6 +120,7 @@ export class Tour {
     this.root.hidden = true;
     this.doc.removeEventListener('keydown', this.onKey, true);
     window.removeEventListener('resize', this.onMove);
+    window.removeEventListener('scroll', this.onMove, true);
     this.onClose?.();
   }
 
@@ -127,7 +130,10 @@ export class Tour {
     const step = this.steps[this.i]!;
     this.onStep?.(step, this.i);
     this.render(step);
-    requestAnimationFrame(() => this.place());
+    requestAnimationFrame(() => {
+      this.reveal(step);
+      this.place();
+    });
   }
 
   private render(step: TourStep): void {
@@ -187,6 +193,15 @@ export class Tour {
     if (last) skip.hidden = true;
     c.append(dots, row);
     next.focus({ preventScroll: true });
+  }
+
+  /** In a small window the part a step is about can be below the fold: scroll it into view first. */
+  private reveal(step: TourStep): void {
+    const el = step.target ? (this.doc.querySelector(step.target) as HTMLElement | null) : null;
+    if (!el || el.offsetParent === null) return;
+    const r = el.getBoundingClientRect();
+    if (r.top >= 0 && r.bottom <= window.innerHeight) return;
+    el.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'auto' });
   }
 
   /** Spotlight the step's target and put the card beside it, inside the window. */

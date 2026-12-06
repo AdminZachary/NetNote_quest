@@ -338,6 +338,38 @@ async function desktop(browser) {
   await page.click('[data-testid=g2-open]');
   await page.waitForTimeout(300);
   check('"Open" goes back to the note', (await page.inputValue('[data-testid=ws-title]')) === 'Memory' && !(await page.isVisible('[data-testid=graph2d]')));
+  // the Quest browser's default window (1024 × 640): the connections sit below the note
+  await page.setViewportSize({ width: 1024, height: 640 });
+  await page.waitForTimeout(300);
+  const small = await page.evaluate(async () => {
+    const { workspace } = window.netnote;
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const long = Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of a long note.`).join('\n\n');
+    const src = await window.netnote.library.createNote('Long with a link', '', `# Long with a link\n\n${long}\n\nSee [[Not written yet]].\n`);
+    workspace.mode = 'read';
+    await workspace.open(src);
+    await wait(300);
+    const body = document.querySelector('.nn-body');
+    const main = document.querySelector('.nn-main');
+    const ghost = [...document.querySelectorAll('.nn-wl.nn-ghost')].find((b) => b.textContent.includes('Not written yet'));
+    ghost?.scrollIntoView({ block: 'end' });
+    await wait(100);
+    const scrolled = body.scrollTop + main.scrollTop;
+    // a link to a note not written yet, from down there: the new note starts at the top
+    ghost?.click();
+    await wait(700);
+    const atTop = body.scrollTop + main.scrollTop + (document.querySelector('.nn-text')?.getBoundingClientRect().top < 0 ? 1000 : 0);
+    // the tour's connections step scrolls them into view
+    workspace.tour.start();
+    workspace.tour.go(5);
+    await wait(400);
+    const r = document.querySelector('.nn-side').getBoundingClientRect();
+    const hole = document.querySelector('.nn-tour-hole')?.getBoundingClientRect();
+    workspace.tour.close();
+    return { scrolled, atTop, sideTop: Math.round(r.top), sideVisible: r.top >= 0 && r.top < innerHeight - 40, hole: hole ? Math.round(hole.top) : null };
+  });
+  check('in a small window a newly opened note starts at its top', small.scrolled > 0 && small.atTop === 0, JSON.stringify(small));
+  check('in a small window the tour scrolls to the part it is about (connections, below the note)', small.sideVisible, JSON.stringify(small));
   check('no page errors (desktop)', errors.length === 0, errors[0]);
   await page.close();
 }
