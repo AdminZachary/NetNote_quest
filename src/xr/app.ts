@@ -106,6 +106,7 @@ import { FLICK_JOINTS, FlickDetector } from './interaction/flick';
 import { Shatter } from './motion/shatter';
 import { BootSequence, revealAt } from './motion/boot';
 import { findTable, findWall, type PlaneInfo, type TableSpot, type WallFit } from './mr/surfaces';
+import { Veil, veilAmount } from './mr/veil';
 import { INSIGHT_TABS, insightRows, pairKey, type InsightRow, type InsightTab } from '../app/insight-rows';
 import { FlowField, type FlowLink } from './motion/flows';
 import { Tethers, type TetherSpec } from './motion/tethers';
@@ -209,6 +210,8 @@ const RAY_FRAG = `
 export class NetNoteApp {
   readonly graph = new GraphView();
   readonly env = new Environment();
+  /** ?veil: a dark shell over the room in mixed reality, for recording without showing your home */
+  readonly veil = new Veil(veilAmount(location.search) ?? 0.85);
   readonly dock = new Dock();
   /** the way back to 2D on the left wrist (palm towards you) */
   readonly wrist = new WristButton();
@@ -425,7 +428,7 @@ export class NetNoteApp {
     this.rubber.raycast = () => undefined;
 
     const scene = world.scene;
-    scene.add(this.env.group, this.rubber, this.wall.group, this.materializer.group, this.shatter.group, this.boot.group);
+    scene.add(this.veil.mesh, this.env.group, this.rubber, this.wall.group, this.materializer.group, this.shatter.group, this.boot.group);
     this.register(this.catcher, false);
     this.register(this.graph.root, false);
     // only the floating menu bar (and the wrist button) answer a fingertip; every other panel is for the ray (they sit at
@@ -633,6 +636,7 @@ export class NetNoteApp {
     const blend = (session as (XRSession & { environmentBlendMode?: string }) | undefined)?.environmentBlendMode;
     const passthrough = blend === 'alpha-blend' || blend === 'additive';
     this.env.visible = !passthrough;
+    this.veil.mesh.visible = passthrough && veilAmount(location.search) !== null;
     this.graph.setPassthrough(passthrough);
     // In mixed reality you see your own hands: no drawn outline around them. The hand's invisible
     // depth shape stays, so panels and stars behind your real hand are still hidden by it. (In VR the
@@ -656,6 +660,7 @@ export class NetNoteApp {
     this.wall.setRadius(WALL_R);
     this.manip.cancel();
     this.env.visible = true;
+    this.veil.mesh.visible = false;
     this.graph.setPassthrough(false);
     this.hint.show('');
     this.readFovDesktop();
@@ -714,6 +719,7 @@ export class NetNoteApp {
     const { pos: eye, quat } = this.headPose();
     this.catcher.position.copy(eye);
     this.env.follow(eye.x, eye.z);
+    this.veil.update(eye, this.world.scene, dt);
     this.manip.update(dt);
     const reduced = reduceMotion();
     this.graph.reducedMotion = reduced;
