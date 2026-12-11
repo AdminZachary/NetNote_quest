@@ -16,6 +16,8 @@ export default defineConfig({
     sourcemap: process.env.NODE_ENV !== 'production',
     target: 'esnext',
     rollupOptions: { input: './index.html' },
+    // the list of this build's files, read by the service worker (public/sw.js) to cache them for offline use
+    manifest: 'asset-manifest.json',
   },
   esbuild: { target: 'esnext' },
   // @drawcall/uikitml otherwise pulls a second three/@pmndrs/uikit graph

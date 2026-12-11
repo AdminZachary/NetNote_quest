@@ -236,7 +236,10 @@ async function main(): Promise<void> {
 
 // installable and usable offline (as a store app or from the browser's "Install"), built version only
 if (import.meta.env?.PROD && 'serviceWorker' in navigator && !location.search.includes('nosw')) {
-  window.addEventListener('load', () => void navigator.serviceWorker.register('sw.js').catch(() => undefined));
+  // registered for this build (sw.js?v=<the build's script>): a new release installs a new worker, which
+  // caches the new files and drops the old ones
+  const swBuild = BUILD.slice(BUILD.lastIndexOf('/') + 1);
+  window.addEventListener('load', () => void navigator.serviceWorker.register(`sw.js?v=${encodeURIComponent(swBuild)}`).catch(() => undefined));
 }
 
 main().catch((e: unknown) => {
