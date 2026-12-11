@@ -118,7 +118,11 @@ async function main(): Promise<void> {
   const enter = (mode: XrMode): void => {
     rememberMode(mode);
     if (viaHeadsetWindow) {
-      location.href = XR_WINDOW;
+      // the headset window loads the notes from storage when it opens: save what is being typed first,
+      // or a link made in there to the same note writes over it
+      void workspace.saveNow().finally(() => {
+        location.href = XR_WINDOW;
+      });
       return;
     }
     landing.hidden = true;
@@ -144,6 +148,13 @@ async function main(): Promise<void> {
     toast: (text) => landing.toast(text),
   });
   library.on('error', (e) => landing.toast(e.message));
+  // leaving the page, or the window going to the background: save what is being typed now, without
+  // waiting for the usual pause after the last key
+  const flush = (): void => void workspace.saveNow();
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flush();
+  });
 
   const fresh = !(await library.list()).length;
   await open(await chooseLibrary(library, fresh ? [...sample, ...(await sampleAttachments(sampleUrls))] : sample, storage.get(KEYS.last)));
