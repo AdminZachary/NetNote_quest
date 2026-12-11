@@ -57,11 +57,16 @@ function keepLoopAlive(world: World): void {
  * middle of the view at full resolution), and the browser's default framebuffer is below the Quest 3
  * panel. Text is the whole point of this app, so: no foveation, and a framebuffer at panel resolution.
  * The scene is light (points, lines and a few canvas panels), so the headset keeps its frame rate.
+ *
+ * The larger framebuffer is for Quest (which offers mixed reality). Apple Vision Pro, whose Safari
+ * offers VR only, already renders near its panels at 1 and has many more pixels to fill, so it stays
+ * at 1 there. `?fbscale=` overrides either, for trying it out on a headset.
  */
-function sharpen(world: World): void {
+function sharpen(world: World, support: { vr: boolean; ar: boolean }): void {
   const xr = world.renderer.xr;
   xr.setFoveation(0);
-  xr.setFramebufferScaleFactor(1.25);
+  const asked = Number(new URLSearchParams(location.search).get('fbscale'));
+  xr.setFramebufferScaleFactor(asked > 0 && asked <= 2 ? asked : support.vr && !support.ar ? 1 : 1.25);
   // some runtimes reset foveation when the session starts: set it again then
   xr.addEventListener('sessionstart', () => xr.setFoveation(0));
 }
@@ -81,7 +86,6 @@ async function main(): Promise<void> {
   const world = await World.create(container, projectOptions);
   world.registerSystem(NetNoteSystem);
   keepLoopAlive(world);
-  sharpen(world);
 
   const library = new Library(await IdbStore.open());
   const sample = sampleFiles(import.meta.glob<string>('/sample-vault/**/*.{md,canvas}', { query: '?raw', import: 'default', eager: true }));
@@ -115,6 +119,7 @@ async function main(): Promise<void> {
     await topUpSample(library, sample, samplePaths(sampleUrls), () => sampleAttachments(sampleUrls));
   };
   const support = viaHeadsetWindow ? { vr: true, ar: true } : await xrSupport();
+  sharpen(world, support);
   const enter = (mode: XrMode): void => {
     rememberMode(mode);
     if (viaHeadsetWindow) {

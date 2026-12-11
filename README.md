@@ -55,6 +55,14 @@ the dev server prints (`https://<computer-ip>:8081/`), accept the certificate wa
 _Enter VR_ or _Enter mixed reality_. (Or with a USB cable: `adb reverse tcp:8081 tcp:8081` and open
 `https://localhost:8081/`.)
 
+**On Apple Vision Pro (experimental, not yet tried on the device):** open the HTTPS address in Safari
+and press _Enter VR_. Safari offers VR only, so there is no mixed reality there and the _Enter mixed
+reality_ button is hidden. Look at something and pinch to press it; pinch and move to drag; pinch empty
+space with both hands and move them to turn and zoom the web. Allow hand tracking when Safari asks and
+the palm, clap and fist gestures work as on Quest; without it the menu stays out and a pinch wakes the
+room. `?fbscale=1.25` (or another value up to 2) tries a sharper framebuffer. WebXR is Safari only on
+visionOS: an app built around a web view does not get it.
+
 ## Publish
 
 ```bash
@@ -155,6 +163,7 @@ NetNote 是一款 VR 原生笔记应用：把 Markdown / Obsidian 笔记摊在�
   「洞察」列出隐藏联系、值得追问、还没写的笔记和漂流的笔记；笔记里引用的图片和 PDF（`![[图.png]]`、`![](images/x.png)`、`![[资料.pdf]]`）直接显示在卡片里，捏一下（或捏它的星星）就在单独的面板里打开，PDF 可以逐页翻；关闭卡片后星图回到无聚焦，点空白处也可以取消聚焦；头显里只用来整理思路，不需要打字：卡片上保留「上墙」「钉住」「删除」「找路径」，唯一和写有关的是「✎ 稍后写」，它只是做个标记，不会离开头显；缺失笔记的星星、洞察里值得写的想法也一样标记；要离开时，左手掌心朝向自己，点前臂中间的「⏏ 回到 2D」（上面写着几篇待写），或用菜单、系统按钮退出，效果都一样；退出头显后，2D 页面列表最上面就是你标过的「待写」，点一下就打开那篇（没写过的会带着标题和开头新建）接着写；连线直接连上，为什么相关可以之后在 2D 里补；改名在 2D 里做；捏住卡片顶边往旁边一甩，卡片就飞回它的星星；点星星打开的卡片出现在你当前视线偏右、略低于视线的位置；捏住卡片顶边拖到别处松手，卡片就留在那里，可以同时开多张；拖到和另一个面板碰到（或在它前后靠得很近）就叠成一摞（后面的卡片错开并虚化，只露出清晰的标题），图片和 PDF 面板也一样，新打开的卡片或文件碰到已有面板也会直接叠上去；可以有多摞，每摞下面有一根移动条，拖动它整摞一起走，点后面卡片露出的顶部，它会平滑地移到最前面，原来那张退到后面；对一叠卡片弹指，先关掉最上面那张；要一次关掉整叠，单手握拳抓住这叠，带着它往外一丢，每个面板都化成粒子，顺着你丢的方向飞出去，再飞回各自的节点（慢慢松手则留在放下的位置）；悬浮菜单栏可直接用手指点；
   不进 VR 时是 2D 写作台：左边笔记列表，中间写或读，右边是它的联系，输入 [[ 会提示可链接的笔记，自动保存，可以用 Quest 桌面键盘输入；「星图」是平面 2D 图，拖动平移、滚轮或双指缩放、点选查看、双击打开；第一次打开时有一段「导览」介绍全部功能（随时可点「导览」重看），进头显后也会一步步提示手势；界面语言跟随系统，中文系统显示中文，其余默认英文；
   混合现实下能看到真实房间，星图始终在你正前方，思考墙在左侧，可以用墙下的控制条把墙挪到合适的位置。
+- **Apple Vision Pro（实验性，尚未在真机上测试）**：用 Safari 打开 HTTPS 地址，点「进入 VR」。visionOS 的 Safari 只支持 VR，没有混合现实，所以「进入混合现实」按钮会隐藏。看向目标捏一下就是点击，捏住移动就是拖动，双手在空白处同时捏住移动可旋转和缩放星图。Safari 询问时允许手部追踪，掌心、拍手、握拳等手势就和 Quest 一样；不允许时菜单栏常驻，捏一下即可唤醒空间。可加 `?fbscale=1.25`（最大 2）试更清晰的画面。visionOS 上 WebXR 只在 Safari 里可用，套壳的 App（网页视图）用不了。
 - **数据**：都存在浏览器里（IndexedDB），可在入口页导入 zip/文件夹、导出 zip。
 - **探索**：卡片上「找路径」再捏另一颗星，显示最短链接路径；「更多」里有时光机、声音、动效、糯糯（陪伴小精灵，只在左下余光处，不挡视线）。
 - **在线体验**：用 Quest 浏览器打开 https://adminzachary.github.io/NetNote_quest/ 即可。

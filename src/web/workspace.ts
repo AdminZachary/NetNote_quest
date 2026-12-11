@@ -347,6 +347,8 @@ export class Workspace {
     vr.disabled = !this.deps.support.vr;
     const ar = this.button(tr.enterAR, () => this.deps.enter('ar'), 'nn-primary', 'enter-ar');
     ar.disabled = !this.deps.support.ar;
+    // a browser with VR but no mixed reality (Safari on Apple Vision Pro): no greyed-out button
+    ar.hidden = this.deps.support.vr && !this.deps.support.ar;
     if (!this.deps.support.vr && !this.deps.support.ar) vr.title = ar.title = tr.noXR;
     top.append(brand, back, this.els.search, add, this.div('nn-spacer'), graph, libBtn, tourBtn, vr, ar);
   }
