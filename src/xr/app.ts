@@ -41,6 +41,7 @@ import type { Library } from '../app/library';
 import { reasonText, t } from '../app/i18n';
 import { GraphView } from './graph/graph-view';
 import { RoomManipulator } from './interaction/manipulate';
+import { TransientBridge, type Hand, type SessionLike } from './interaction/transient';
 import { Environment } from './room/environment';
 import {
   angleDiff,
@@ -372,12 +373,19 @@ export class NetNoteApp {
       immersive: () => this.immersive,
       asleep: () => this.asleep,
       toasting: () => this.toastTimer > 0,
+      lookAndPinch: () => this.lookAndPinch(),
     },
     (text, step, gesture) => this.hint.show(text, step, gesture),
   );
   /** notes read this session (for the Lumen tip) */
   private readCount = 0;
   private immersive = false;
+  /** look and pinch (Apple Vision Pro): each pinch shown to IWSDK as a one-button pointer (see interaction/transient.ts) */
+  private transient: TransientBridge | null = null;
+  /** does this browser offer mixed reality? (Vision Pro's Safari does not: a hint that look and pinch is its input) */
+  private arSupported: boolean | null = null;
+  /** look and pinch only: the wall card you pinched last stays forward while you face it (no hover between pinches) */
+  private pinchedWallCard: NoteCard | null = null;
   /** mixed reality: real surfaces found by scene understanding */
   private room: { mixed: boolean; table: TableSpot | null; wall: WallFit | null; searchUntil: number; nextLook: number } = {
     mixed: false,
@@ -646,6 +654,17 @@ export class NetNoteApp {
     this.room = { mixed: passthrough, table: null, wall: null, searchUntil: performance.now() + 10000, nextLook: 0 };
     this.flows.setPassthrough(passthrough);
     this.sound.unlock();
+    // Apple Vision Pro: a pinch selects where you look (a transient pointer), which IWSDK does not
+    // drive by itself; the bridge does nothing on a headset that never shows one
+    this.transient?.dispose();
+    const xr = this.world.renderer.xr;
+    this.transient = session ? new TransientBridge(session as unknown as SessionLike, () => xr.getFrame?.()) : null;
+    this.pinchedWallCard = null;
+    if (this.arSupported === null && navigator.xr)
+      void navigator.xr
+        .isSessionSupported('immersive-ar')
+        .then((ok) => (this.arSupported = ok))
+        .catch(() => undefined);
     session?.addEventListener('selectstart', () => this.brain.active(performance.now()));
     // asleep, a trigger (or a pinch) wakes the room up too, for one hand or controllers that cannot clap
     session?.addEventListener('select', () => this.asleep && this.wake());
@@ -653,6 +672,9 @@ export class NetNoteApp {
   }
 
   private onExitSession(): void {
+    this.transient?.dispose();
+    this.transient = null;
+    this.pinchedWallCard = null;
     this.wakeNow();
     this.setGraphShown(true, false);
     this.pull = null;
@@ -752,7 +774,9 @@ export class NetNoteApp {
     this.updatePanelDrag();
     this.updateTouchReach();
     // controllers cannot make the palm gesture that opens the menu: with them it is always there
-    if (this.dockHidden && this.immersive && this.controllersActive()) this.setDockHidden(false);
+    // (and with look and pinch alone, which has no palm to turn either)
+    if (this.dockHidden && this.immersive && (this.controllersActive() || this.lookAndPinch())) this.setDockHidden(false);
+    this.updateLookAndPinch();
     this.updateRays();
     this.updateWall(dt);
     this.updateWallBar(dt, eye, quat);
@@ -774,7 +798,7 @@ export class NetNoteApp {
     const fwd = FORWARD.clone().applyQuaternion(new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), this.home.yaw));
     this.hint.mesh.position.copy(this.home.position).addScaledVector(fwd, 1.45);
     this.hint.mesh.position.y = this.home.position.y + 0.36;
-    if (this.immersive) this.hint.setController(!this.handsActive());
+    if (this.immersive) this.hint.setController(!this.handsActive() && !this.lookAndPinch());
     faceTowards(this.hint.mesh, eye);
     this.keepAsleep();
   }
@@ -835,7 +859,7 @@ export class NetNoteApp {
       e.stopPropagation();
       this.turn = null; // a star you grab stays where it is
       this.sound.play('grab', e.point, this.world.session);
-      const hand = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
+      const hand = this.handPoint(e);
       this.connect = { pointerId: e.pointerId, from: id, startDir: dirOf(e), moved: false, target: null, startHand: hand, pulled: false };
       this.graph.root.setPointerCapture(e.pointerId);
       this.lastPointer.set(e.pointerId, e);
@@ -880,7 +904,9 @@ export class NetNoteApp {
     // stretches a thread out of the star; past PULL_DISTANCE the card comes out at your hand.
     const eye = this.headPose().pos;
     const towards = eye.clone().sub(from).normalize();
-    const pull = origin.clone().sub(c.startHand).dot(towards);
+    // the hand (a look-and-pinch ray starts at your eyes, so its origin does not move with the hand)
+    const hand = this.handPoint(e);
+    const pull = hand.clone().sub(c.startHand).dot(towards);
     const sideways = c.moved && this.graph.nearestToRay(new Ray(origin, dir), 3.5, c.from);
     if (!sideways && pull > 0.025) {
       const k = Math.min(1, pull / PULL_DISTANCE);
@@ -1262,7 +1288,11 @@ export class NetNoteApp {
     this.register(c.mesh, false);
     this.bindPanelDrag(c);
     const m = c.mesh as unknown as { addEventListener(t: string, f: () => void): void };
-    m.addEventListener('pointerenter', () => this.hoveredCards.add(c));
+    m.addEventListener('pointerenter', () => {
+      this.hoveredCards.add(c);
+      // with look and pinch there is no pointer between pinches: the card stays forward while you face it
+      if (this.lookAndPinch() && this.onWall.has(c)) this.pinchedWallCard = c;
+    });
     m.addEventListener('pointerleave', () => this.hoveredCards.delete(c));
     this.cards.unshift(c);
     this.motion.set(c, { goal: new Vector3(), born: performance.now(), swap: 0 });
@@ -2102,7 +2132,7 @@ export class NetNoteApp {
       if (pile?.folded) {
         z.want = false;
         z.hoverAt = z.leaveAt = 0;
-      } else if (this.hoveredCards.has(c)) {
+      } else if (this.hoveredCards.has(c) || this.stillFacing(c)) {
         z.leaveAt = 0;
         z.hoverAt ||= now;
         if (now - z.hoverAt > 280) z.want = true;
@@ -2635,7 +2665,7 @@ export class NetNoteApp {
     if (l && r) d = l[0]!.distanceTo(r[0]!);
     else {
       const grips = (this.world as unknown as { player?: { gripSpaces?: Record<string, Object3D | undefined> } }).player?.gripSpaces;
-      const hasPads = [...(this.world.session?.inputSources ?? [])].filter((s) => !s.hand).length === 2;
+      const hasPads = [...(this.world.session?.inputSources ?? [])].filter((s) => !s.hand && !TransientBridge.isPinch(s)).length === 2;
       if (hasPads && grips?.left && grips.right) {
         d = grips.left.getWorldPosition(new Vector3()).distanceTo(grips.right.getWorldPosition(new Vector3()));
         near = CLAP_NEAR_PADS;
@@ -2671,7 +2701,8 @@ export class NetNoteApp {
       this.sleepers.set(obj, { show: obj.visible, at: Infinity });
       obj.visible = false;
     }
-    this.hint.show(t().wakeHint, '', 'clap');
+    if (this.lookAndPinch()) this.hint.show(t().wakeHintPinch, '', 'pinch');
+    else this.hint.show(t().wakeHint, '', 'clap');
   }
 
   /**
@@ -3154,6 +3185,17 @@ export class NetNoteApp {
    */
   private updateFists(eye: Vector3): void {
     const now = performance.now();
+    // look and pinch: both hands pinching on empty space hold the web as two fists would (nothing else
+    // can be held then: a pinch on a star, a card or a bar keeps its own meaning)
+    const twoPinches =
+      !!this.transient &&
+      this.transient.pinching('left') &&
+      this.transient.pinching('right') &&
+      !this.connect &&
+      !this.panelDrag &&
+      !this.deckDrag &&
+      !this.wallDrag &&
+      !this.grab;
     for (const h of ['left', 'right'] as const) {
       const st = this.fists[h];
       const was = st.on;
@@ -3167,9 +3209,12 @@ export class NetNoteApp {
         // where the fist is: the middle of the back of the hand
         st.at.copy(j[FIST_JOINTS.length]!);
       } else if (this.immersive && this.graphShown) {
-        const src = [...(this.world.session?.inputSources ?? [])].find((s) => s.handedness === h && !s.hand);
+        const src = [...(this.world.session?.inputSources ?? [])].find((s) => s.handedness === h && !s.hand && !TransientBridge.isPinch(s));
         const grip = (this.world as unknown as { player?: { gripSpaces?: Record<string, Object3D | undefined> } }).player?.gripSpaces?.[h];
-        if (src?.gamepad?.buttons[1]?.pressed && grip) {
+        if (twoPinches && grip) {
+          grip.getWorldPosition(st.at);
+          on = true;
+        } else if (src?.gamepad?.buttons[1]?.pressed && grip) {
           grip.getWorldPosition(st.at);
           // a grip held up to the eye is the spyglass, not a fist
           on = st.at.distanceTo(eye) > 0.3;
@@ -3324,6 +3369,12 @@ export class NetNoteApp {
         v.ray.visible = false;
         continue;
       }
+      // a look-and-pinch ray starts between your eyes: drawn, it would be a line out of your face.
+      // The cursor where it lands is enough (with tracked hands the hand's own ray shows instead)
+      if (this.transient?.pinching(h) && !this.handTracked(h)) {
+        v.ray.visible = false;
+        continue;
+      }
       const theirs = v.ray.material;
       let mine = this.rayMats.get(h);
       if (!mine) {
@@ -3384,7 +3435,7 @@ export class NetNoteApp {
   /** Are hands (not controllers) being tracked? */
   private controllersActive(): boolean {
     const session = this.world.session;
-    return !!session && [...session.inputSources].some((s) => !s.hand && !!s.gamepad);
+    return !!session && [...session.inputSources].some((s) => !s.hand && !!s.gamepad && !TransientBridge.isPinch(s));
   }
 
   private handsActive(): boolean {
@@ -3395,12 +3446,72 @@ export class NetNoteApp {
   /** World position of the left hand / controller grip, or null when it is not tracked. */
   private leftHand(): Vector3 | null {
     const session = this.world.session;
-    if (!session || ![...session.inputSources].some((s) => s.handedness === 'left')) return null;
+    if (!session || ![...session.inputSources].some((s) => s.handedness === 'left' && !TransientBridge.isPinch(s))) return null;
     const grip = (this.world as unknown as { player?: { gripSpaces?: { left?: Object3D } } }).player?.gripSpaces?.left;
     if (!grip) return null;
     grip.updateMatrixWorld();
     const p = new Vector3().setFromMatrixPosition(grip.matrixWorld);
     return p.lengthSq() > 1e-6 ? p : null;
+  }
+
+  // ---------- look and pinch (Apple Vision Pro) ----------
+
+  /** Is a tracked hand (joints) there on side `h`? */
+  private handTracked(h: Hand): boolean {
+    const session = this.world.session;
+    return !!session && [...session.inputSources].some((s) => s.handedness === h && !!s.hand);
+  }
+
+  /**
+   * Look and pinch is all there is: no controllers and no tracked hands. True on Apple Vision Pro once a
+   * pinch has been seen, or from the start where the browser offers no mixed reality (Quest does).
+   */
+  private lookAndPinch(): boolean {
+    if (!this.immersive || !this.transient) return false;
+    if (this.handsActive() || this.controllersActive()) return false;
+    return this.transient.seen || this.arSupported === false;
+  }
+
+  /**
+   * Where the hand behind a pointer event is. A look-and-pinch ray starts between your eyes and keeps
+   * that origin while your hand moves, so a pull or a pinch-and-drag goes by the pinch point instead.
+   */
+  private handPoint(e: XRPointerEvent): Vector3 {
+    const at = new Vector3(e.pointerPosition.x, e.pointerPosition.y, e.pointerPosition.z);
+    if (!this.transient) return at;
+    type Multi = { ray?: { pointer?: { id?: number } } };
+    const mp = (this.world as unknown as { input?: { xr?: { multiPointers?: Record<Hand, Multi | undefined> } } }).input?.xr?.multiPointers;
+    const h = (['left', 'right'] as const).find((k) => mp?.[k]?.ray?.pointer?.id === e.pointerId);
+    if (!h || !this.transient.pinching(h) || this.handTracked(h)) return at;
+    const grip = (this.world as unknown as { player?: { gripSpaces?: Record<string, Object3D | undefined> } }).player?.gripSpaces?.[h];
+    if (!grip) return at;
+    grip.updateMatrixWorld();
+    const p = new Vector3().setFromMatrixPosition(grip.matrixWorld);
+    return p.lengthSq() > 1e-6 ? p : at;
+  }
+
+  /** Each frame: no controller model for a pinch, and no palm-turn step to teach where there is no palm. */
+  private updateLookAndPinch(): void {
+    if (!this.transient) return;
+    type Adapter = { _inputSource?: XRInputSource; visual?: { model?: Object3D } };
+    const adapters = (this.world as unknown as { input?: { xr?: { visualAdapters?: { controller?: Record<Hand, Adapter | undefined> } } } }).input?.xr
+      ?.visualAdapters?.controller;
+    for (const h of ['left', 'right'] as const) {
+      const a = adapters?.[h];
+      // IWSDK would draw a controller for each pinch (it has a gamepad); there is nothing in your hand
+      if (a?.visual?.model && a._inputSource && TransientBridge.isPinch(a._inputSource)) a.visual.model.visible = false;
+    }
+    if (this.lookAndPinch()) this.guide.done('menu');
+    if (this.pinchedWallCard && !this.onWall.has(this.pinchedWallCard)) this.pinchedWallCard = null;
+  }
+
+  /** Look and pinch: is the wall card you pinched last still in front of you (within about 25°)? */
+  private stillFacing(c: NoteCard): boolean {
+    if (c !== this.pinchedWallCard || !this.lookAndPinch()) return false;
+    const head = this.headPose();
+    const ahead = new Vector3(0, 0, -1).applyQuaternion(head.quat);
+    const to = c.mesh.getWorldPosition(new Vector3()).sub(head.pos);
+    return to.lengthSq() > 1e-6 && ahead.angleTo(to) < (25 * Math.PI) / 180;
   }
 
   /**

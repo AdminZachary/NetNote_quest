@@ -28,7 +28,15 @@ export interface GuideContext {
   asleep(): boolean;
   /** a toast is showing: the guide waits for it */
   toasting(): boolean;
+  /**
+   * Only look and pinch (Apple Vision Pro without hand tracking): no claps, flicks, fists or finger
+   * rings, so the guide asks for a pinch and leaves out the gestures that need tracked fingers.
+   */
+  lookAndPinch?(): boolean;
 }
+
+/** tips for gestures that need tracked fingers (or controllers) */
+const FINGER_TIPS: readonly TipKey[] = ['flick', 'throw', 'lumen'];
 
 /** Shows one line of guidance (empty text hides it). */
 export type ShowHint = (text: string, step?: string, gesture?: Gesture) => void;
@@ -79,6 +87,7 @@ export class Onboarding {
   offer(key: TipKey): boolean {
     const c = this.ctx;
     if (!c.immersive() || c.asleep() || !this.complete || this.tipsSeen.has(key) || this.tip) return false;
+    if (c.lookAndPinch?.() && FINGER_TIPS.includes(key)) return false;
     const now = this.now();
     if (now - this.tipAt < TIP_GAP_MS || c.toasting()) return false;
     this.remember(key);
@@ -119,17 +128,18 @@ export class Onboarding {
   refresh(): void {
     const tr = t();
     // each step shows the movement itself (hand or controller), not only words
+    const pinchOnly = !!this.ctx.lookAndPinch?.();
     const order: [TourStep, string, Gesture][] = [
       ['clap', tr.tipClap, 'clap'],
       ['read', tr.tipPinch, 'pinch'],
-      ['close', tr.tipClose, 'flick'],
-      ['move', tr.tipTwoHands, 'twohand'],
+      ['close', pinchOnly ? tr.tipClosePinch : tr.tipClose, pinchOnly ? 'pinch' : 'flick'],
+      ['move', pinchOnly ? tr.tipTwoHandsPinch : tr.tipTwoHands, 'twohand'],
       ['connect', tr.tipConnect, 'drag'],
       ['menu', tr.tipMenu, 'menu'],
     ];
     const i = order.findIndex(([k]) => !this.tour[k]);
     if (!this.ctx.immersive()) this.show('');
-    else if (this.ctx.asleep()) this.show(tr.wakeHint, '', 'clap');
+    else if (this.ctx.asleep()) this.show(pinchOnly ? tr.wakeHintPinch : tr.wakeHint, '', pinchOnly ? 'pinch' : 'clap');
     else if (i >= 0) this.show(order[i]![1], `${i + 1}/${order.length}`, order[i]![2]);
     else if (this.finishedAt && this.now() - this.finishedAt < DONE_MS) this.show(tr.xrTourDone);
     else if (this.tip) {
