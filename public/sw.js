@@ -4,8 +4,11 @@
  *
  * The page registers this worker as sw.js?v=<its build>, so each release gets a cache of its own. On
  * install it stores every file of that build listed in the build's asset-manifest.json (the files that
- * load later too, such as the PDF reader), and once it takes over it deletes the caches of earlier
- * releases with their old hashed files, which would otherwise pile up for good. */
+ * load later too, such as the PDF reader). The install only succeeds once all of them are stored, so an
+ * update cut short by a lost connection leaves the previous release in charge and still working offline.
+ * Once the new release takes over it keeps the cache of the release just before it, because a tab or
+ * headset window opened on that release is still running its code and may still load its old hashed
+ * files, and deletes the caches of all earlier releases, which would otherwise pile up for good. */
 const VERSION = new URL(self.location.href).searchParams.get('v') || '1';
 const CACHE = 'netnote-' + VERSION;
 const scoped = (path) => new URL(path, self.registration.scope).href;
@@ -13,7 +16,7 @@ const scoped = (path) => new URL(path, self.registration.scope).href;
 /** Every file the build lists (Vite's manifest): entry and lazy chunks, their CSS and assets. */
 async function buildFiles() {
   const res = await fetch(scoped('asset-manifest.json'), { cache: 'no-store' });
-  if (!res.ok) return [];
+  if (!res.ok) throw new Error('asset-manifest.json: ' + res.status);
   const manifest = await res.json();
   const files = new Set();
   for (const chunk of Object.values(manifest)) {
@@ -24,22 +27,35 @@ async function buildFiles() {
   return [...files].map(scoped);
 }
 
-/** Store the start page and every file of this build. Best effort: a file that cannot be fetched now is cached later, when the app asks for it. */
+/** Store the start page and every file of this build, all or nothing: if any of them cannot be fetched, the
+ * half-filled cache is dropped and the install fails, so the browser keeps the previous release and tries again later. */
 async function precache() {
-  const cache = await caches.open(CACHE);
-  const urls = [scoped('./'), ...(await buildFiles().catch(() => []))];
-  await Promise.all(urls.map((u) => cache.add(u).catch(() => undefined)));
+  try {
+    const urls = [scoped('./'), ...(await buildFiles())];
+    const cache = await caches.open(CACHE);
+    await cache.addAll(urls);
+  } catch (err) {
+    await caches.delete(CACHE);
+    throw err;
+  }
 }
 
 self.addEventListener('install', (e) => {
   e.waitUntil(precache().then(() => self.skipWaiting()));
 });
 
+/** Caches to drop on taking over: every earlier release but the newest one, which open windows may still be running.
+ * caches.keys() lists caches in the order they were made, so the last one other than ours is the release just before. */
+function staleCaches(keys) {
+  const older = keys.filter((k) => k.startsWith('netnote-') && k !== CACHE);
+  return older.slice(0, -1);
+}
+
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('netnote-') && k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(staleCaches(keys).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
