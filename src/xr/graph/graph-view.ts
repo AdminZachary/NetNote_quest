@@ -385,11 +385,22 @@ export class GraphView {
     return !this.born || this.born.has(id);
   }
 
-  private rebuildMeshes(): void {
-    for (const m of [this.nodeMesh, this.pickMesh, this.linkMesh]) m?.removeFromParent();
+  /**
+   * Free the instanced meshes' GPU buffers. `InstancedMesh.dispose()` frees only the instance
+   * attributes, so the pick mesh's own material and the link mesh's own copy of the link geometry are
+   * freed here too (the shared star and link geometries and the star material stay).
+   */
+  private disposeMeshes(): void {
     this.nodeMesh?.dispose();
     this.pickMesh?.dispose();
+    (this.pickMesh?.material as MeshBasicMaterial | undefined)?.dispose();
+    if (this.linkMesh && this.linkMesh.geometry !== this.linkGeo) this.linkMesh.geometry.dispose();
     this.linkMesh?.dispose();
+  }
+
+  private rebuildMeshes(): void {
+    for (const m of [this.nodeMesh, this.pickMesh, this.linkMesh]) m?.removeFromParent();
+    this.disposeMeshes();
     const n = Math.max(1, this.nodes.length);
     this.nodeMesh = new InstancedMesh(this.wireGeo, this.nodeMat, n);
     this.nodeMesh.count = this.nodes.length;
@@ -714,9 +725,7 @@ export class GraphView {
 
   dispose(): void {
     for (const lab of this.labels.values()) lab.dispose();
-    this.nodeMesh?.dispose();
-    this.pickMesh?.dispose();
-    this.linkMesh?.dispose();
+    this.disposeMeshes();
     this.halos?.dispose();
     this.reticle.dispose();
     this.nodeGeo.dispose();
